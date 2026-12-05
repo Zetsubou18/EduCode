@@ -3,6 +3,7 @@
 #include <QFutureWatcher>
 #include <QObject>
 #include <QSet>
+#include <QTimer>
 #include <QVariantList>
 class FileSystem : public QObject {
     Q_OBJECT
@@ -19,6 +20,7 @@ class FileSystem : public QObject {
     bool rename(const QString &path, const QString &name, QString *error);
     bool remove(const QString &path, QString *error);
     bool paste(const QString &parent, QString *error);
+    bool move(const QString &path, const QString &destinationDirectory, QString *error);
     void toggle(const QString &path);
     void search(const QString &text);
     void refresh();
@@ -31,6 +33,7 @@ class FileSystem : public QObject {
     QFileSystemWatcher watcher;
     QFutureWatcher<QVariantList> scan;
     QFutureWatcher<bool> transfer;
+    QTimer searchTimer;
     QString transferSource, transferDestination;
     bool transferCut = false;
     QVariantList cache;

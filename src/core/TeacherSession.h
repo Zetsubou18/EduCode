@@ -60,6 +60,7 @@ class TeacherSession : public QObject {
   signals:
     void changed();
     void remoteChanged();
+    void remoteEditRejected();
     void frameChanged();
     void uiCommand(const QString &name);
     void connectionLost(const QString &reason);

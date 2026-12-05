@@ -25,6 +25,10 @@
 AppController::AppController(QObject *p)
     : QObject(p), config(this), control(this), tray(this), search(this), docs(this), python(this), fs(this),
       runner(this), language(this), terminal(this), packageManager(this), assistant(this) {
+    inlineCompletionService.setParent(this);
+    autosaveTimer.setSingleShot(true);
+    autosaveTimer.setInterval(350);
+    connect(&autosaveTimer, &QTimer::timeout, this, &AppController::autosave);
     connect(&teacherSession, &TeacherSession::changed, this, [this] { runner.demoMode = teacherSession.property("role").toString() == "teacher"; });
     connect(&teacherSession, &TeacherSession::connectionLost, this, [this](const QString &reason) {
         notify(QStringLiteral("Teacher Mode: соединение потеряно"),
@@ -48,8 +52,20 @@ AppController::AppController(QObject *p)
     connect(&config, &Configuration::changed, this, [this] {
         language.configure(config.values["python.extraPaths"].toStringList() + QStringList{runtime("tools")});
         assistant.configure(config.values, runtime("tools/ai-agent.py"), control.endpointPath, pythonPath());
+        inlineCompletionService.configure(runtime(
+#ifdef Q_OS_WIN
+                                               "tools/ai-inline/InlineCompletion.exe"
+#else
+                                               "tools/ai-inline/InlineCompletion"
+#endif
+                                               ),
+                                          config.values.value("editor.aiInlineCompletion", true).toBool());
         emit configurationChanged();
         Log::write("CONFIG", "Configuration updated");
+        if (config.values.value("updates.enabled", true).toBool() &&
+            !updateCheckScheduled && !updateCheckInFlight &&
+            !qEnvironmentVariableIsSet("EDUCODE_TEST_MODE"))
+            scheduleUpdateCheck(0);
     });
     connect(&config, &Configuration::rejected, this, &AppController::error);
     connect(this, &AppController::error, this, [](const QString &message) { Log::write("ERROR", message); });
@@ -67,8 +83,17 @@ AppController::AppController(QObject *p)
             beginTask("packages", QStringLiteral("Менеджер библиотек"), packageManager.status(), 35);
         else if (tasks.contains("packages"))
             finishTask("packages", packageManager.status());
+        if (packageManager.indexing())
+            beginTask("pypi-index", QStringLiteral("Каталог PyPI"), QStringLiteral("Обновляю быстрый поиск библиотек…"), 45);
+        else if (tasks.contains("pypi-index"))
+            finishTask("pypi-index", QStringLiteral("Каталог готов"));
     });
     connect(&assistant, &AiAssistant::error, this, &AppController::error);
+    connect(&inlineCompletionService, &InlineCompletion::error, this, &AppController::error);
+    connect(&inlineCompletionService, &InlineCompletion::installationFinished, this, [this] {
+        notify(QStringLiteral("AI Inline Completion"), QStringLiteral("Модель установлена. Перезапускаю EduCode…"));
+        QTimer::singleShot(350, this, &AppController::restartApplication);
+    });
     connect(&assistant, &AiAssistant::requestInstall, this,
             [] { QDesktopServices::openUrl(QUrl("https://ollama.com/download")); });
     control.dispatch = [this](const QVariantMap &request) {
@@ -266,7 +291,6 @@ AppController::AppController(QObject *p)
         }
         emit filesChanged();
     });
-    connect(&fs, &FileSystem::changed, &search, &SearchService::refresh);
     connect(&docs, &Documents::changed, this, &AppController::documentsChanged);
     connect(&fs, &FileSystem::changed, this, &AppController::filesChanged);
     connect(&fs, &FileSystem::pathMoved, this, &AppController::relocateDocuments);
@@ -316,6 +340,14 @@ AppController::AppController(QObject *p)
     });
     language.configure(config.values["python.extraPaths"].toStringList() + QStringList{runtime("tools")});
     assistant.configure(config.values, runtime("tools/ai-agent.py"), control.endpointPath, QString());
+    inlineCompletionService.configure(runtime(
+#ifdef Q_OS_WIN
+                                           "tools/ai-inline/InlineCompletion.exe"
+#else
+                                           "tools/ai-inline/InlineCompletion"
+#endif
+                                           ),
+                                      config.values.value("editor.aiInlineCompletion", true).toBool());
     auto snapshotTimer = new QTimer(this);
     snapshotTimer->setInterval(5 * 60 * 1000);
     connect(snapshotTimer, &QTimer::timeout, this, &AppController::writeAutoSnapshot);
@@ -323,12 +355,34 @@ AppController::AppController(QObject *p)
     QTimer::singleShot(3000, this, &AppController::writeAutoSnapshot);
     QTimer::singleShot(0, &python, &PythonEnvironment::discover);
     if (!qEnvironmentVariableIsSet("EDUCODE_TEST_MODE"))
-        QTimer::singleShot(1800, this, &AppController::checkForUpdates);
+        scheduleUpdateCheck(1800);
 }
 
+void AppController::restartApplication() {
+    autosave();
+    persist();
+    const auto executable = QCoreApplication::applicationFilePath();
+    const auto arguments = QCoreApplication::arguments().mid(1);
+    if (!QProcess::startDetached(executable, arguments, QDir::currentPath())) {
+        emit error(QStringLiteral("Не удалось перезапустить EduCode. Перезапустите IDE вручную."));
+        return;
+    }
+    QCoreApplication::quit();
+}
+
+void AppController::scheduleUpdateCheck(int delayMs) {
+    if (updateCheckScheduled || updateCheckInFlight) return;
+    updateCheckScheduled = true;
+    QTimer::singleShot(delayMs, this, [this] {
+        updateCheckScheduled = false;
+        checkForUpdates();
+    });
+}
 void AppController::checkForUpdates() {
     if (!config.values.value("updates.enabled", true).toBool())
         return;
+    if (updateCheckInFlight) return;
+    updateCheckInFlight = true;
     QNetworkRequest request{QUrl("https://api.github.com/repos/Zetsubou18/EduCode/releases/latest")};
     request.setRawHeader("Accept", "application/vnd.github+json");
     request.setRawHeader("User-Agent", "EduCode/" + QCoreApplication::applicationVersion().toUtf8());
@@ -339,8 +393,10 @@ void AppController::checkForUpdates() {
         const auto networkError = reply->error();
         const auto networkMessage = reply->errorString();
         reply->deleteLater();
+        updateCheckInFlight = false;
         if (networkError != QNetworkReply::NoError) {
             Log::write("UPDATE", "Update check skipped: " + networkMessage);
+            scheduleUpdateCheck(60 * 1000);
             return;
         }
         const auto object = QJsonDocument::fromJson(data).object();
@@ -349,11 +405,19 @@ void AppController::checkForUpdates() {
             tag.remove(0, 1);
         const auto available = QVersionNumber::fromString(tag);
         const auto current = QVersionNumber::fromString(QCoreApplication::applicationVersion());
-        if (!available.isNull() && QVersionNumber::compare(available, current) > 0)
-            notify(QStringLiteral("Доступно обновление EduCode ") + tag,
-                   QStringLiteral("Новая версия опубликована на GitHub. Откройте репозиторий EduCode, чтобы скачать обновление."));
-        else
+        if (!available.isNull() && QVersionNumber::compare(available, current) > 0) {
+            if (prefs.value("updates/lastNotified").toString() != tag) {
+                if (notify(QStringLiteral("Доступно обновление EduCode ") + tag,
+                           QStringLiteral("Новая версия опубликована на GitHub. Откройте репозиторий EduCode, чтобы скачать обновление."))) {
+                    prefs.setValue("updates/lastNotified", tag);
+                    prefs.sync();
+                }
+            }
+        } else {
             Log::write("UPDATE", "No newer GitHub release found");
+        }
+        // Check periodically too: a release may appear after EduCode has started.
+        scheduleUpdateCheck(6 * 60 * 60 * 1000);
     });
 }
 QString AppController::runtime(const QString &p) const {
@@ -415,7 +479,9 @@ void AppController::openProject(const QString &value) {
         emit error("Папка проекта не найдена.");
         return;
     }
-    if (!QFileInfo::exists(PythonEnvironment::interpreter(p))) {
+    const auto canonical = QFileInfo(p).canonicalFilePath();
+    const auto configuredPython = prefs.value("projects/" + canonical + "/python", PythonEnvironment::interpreter(canonical)).toString();
+    if (!QFileInfo::exists(configuredPython)) {
         emit environmentNeeded(p);
         return;
     }
@@ -444,6 +510,7 @@ void AppController::createProject(const QString &name, const QString &py, const 
     beginTask("python-env", QStringLiteral("Подготовка Python"), QStringLiteral("Создаю виртуальное окружение…"), 10);
     emit stateChanged();
     python.create(path, py);
+    if (python.busy) enterProject(path);
 }
 void AppController::prepareEnvironment(const QString &path, const QString &py) {
     Log::write("ACTION", "prepareEnvironment");
@@ -453,6 +520,7 @@ void AppController::prepareEnvironment(const QString &path, const QString &py) {
     }
     beginTask("python-env", QStringLiteral("Подготовка Python"), QStringLiteral("Создаю виртуальное окружение…"), 10);
     python.create(path, py);
+    if (python.busy) enterProject(path);
 }
 void AppController::addPython(const QString &url) {
     python.probe(url.startsWith("file:") ? QUrl(url).toLocalFile() : url);
@@ -479,9 +547,6 @@ void AppController::enterProject(const QString &path) {
     }
     project = QFileInfo(path).canonicalFilePath();
     fs.setRoot(project);
-    search.setProject(project, pythonPath());
-    packageManager.configure(QFileInfo::exists(pythonPath()) ? pythonPath() : QString(), runtime("tools/package-helper.py"));
-    assistant.configure(config.values, runtime("tools/ai-agent.py"), control.endpointPath, pythonPath());
     currentPage = "ide";
     beginTask("project-open", QStringLiteral("Открытие проекта"), QStringLiteral("Восстанавливаю редактор и файлы…"), 55);
     target = prefs.value("projects/" + project + "/target").toString();
@@ -508,11 +573,18 @@ void AppController::enterProject(const QString &path) {
     emit documentsChanged();
     activate(startupLine, startupColumn);
     if (editorConnected) { startupLine = 0; startupColumn = 0; }
-    if (QFileInfo::exists(pythonPath()))
-    {
-        beginTask("pyright", QStringLiteral("Python-анализатор"), QStringLiteral("Запускаю Pyright…"), 25);
-        language.start(node(), runtime("node_modules/pyright/dist/pyright-langserver.js"), project, pythonPath());
-    }
+    const auto openingProject = project;
+    QTimer::singleShot(50, this, [this, openingProject] {
+        if (project != openingProject || currentPage != "ide") return;
+        search.setProject(project, pythonPath());
+        if (python.busy) return;
+        packageManager.configure(QFileInfo::exists(pythonPath()) ? pythonPath() : QString(), runtime("tools/package-catalog.py"));
+        assistant.configure(config.values, runtime("tools/ai-agent.py"), control.endpointPath, pythonPath());
+        if (QFileInfo::exists(pythonPath())) {
+            beginTask("pyright", QStringLiteral("Подсказки Python"), QStringLiteral("Подготавливаю анализ кода…"), 25);
+            language.start(node(), runtime("node_modules/pyright/dist/pyright-langserver.js"), project, pythonPath());
+        }
+    });
     finishTask("project-open", QStringLiteral("Проект открыт"));
 }
 void AppController::persist() {
@@ -544,12 +616,35 @@ void AppController::openFile(const QString &p, int line, int column) {
 void AppController::editDocument(const QString &p, const QString &text) {
     docs.edit(p, text);
     search.updateDocument(p, text);
+    autosaveTimer.start();
+}
+void AppController::editDocumentRange(const QString &p, int offset, int removed, const QString &text) {
+    if (!docs.editRange(p, offset, removed, text)) {
+        emit error(QStringLiteral("Редактор потерял синхронизацию файла. Документ будет восстановлен."));
+        activate();
+        return;
+    }
+    autosaveTimer.start();
+}
+void AppController::openTraceback(const QString &path, int line, int column, const QString &source) {
+    QString resolved = path;
+    if (QFileInfo(resolved).isRelative()) resolved = QDir(project).filePath(resolved);
+    QString text;
+    if (docs.entries.contains(resolved)) text = docs.entries.value(resolved).text;
+    else { QFile file(resolved); if (file.open(QIODevice::ReadOnly)) text = QString::fromUtf8(file.readAll()); }
+    const auto lines = text.split('\n');
+    if (line > 0 && line <= lines.size() && !source.isEmpty()) {
+        const auto &actual = lines[line - 1];
+        const auto offset = actual.indexOf(source);
+        if (offset >= 0) column += offset;
+    }
+    openFile(resolved, qMax(1, line), qMax(1, column));
 }
 bool AppController::save() {
     QString err;
     bool ok = docs.active.isEmpty() || docs.save(docs.active, &err);
     if (!ok) emit error(err);
-    else if (!docs.active.isEmpty()) language.fileChanged(docs.active);
+    else if (!docs.active.isEmpty()) { language.fileChanged(docs.active); search.updateDocument(docs.active, docs.entries.value(docs.active).text); }
     return ok;
 }
 bool AppController::saveAll() {
@@ -557,16 +652,44 @@ bool AppController::saveAll() {
     bool ok = docs.saveAll(&err);
     if (!ok)
         emit error(err);
-    if (ok) for (const auto &path : docs.order) language.fileChanged(path);
+    if (ok) for (const auto &path : docs.order) { language.fileChanged(path); search.updateDocument(path, docs.entries.value(path).text); }
     return ok;
+}
+void AppController::autosave() {
+    if (!docs.anyDirty())
+        return;
+    QString err;
+    if (!docs.saveAll(&err)) {
+        currentStatus = QStringLiteral("Автосохранение: ошибка");
+        emit stateChanged();
+        emit error(QStringLiteral("Не удалось автоматически сохранить файл: ") + err);
+        return;
+    }
+    for (const auto &path : docs.order)
+        search.updateDocument(path, docs.entries.value(path).text);
+    // Open buffers already reach the analyzer through didChange. A watched-files
+    // broadcast on each autosave needlessly invalidates the entire import graph.
+    currentStatus = QStringLiteral("Готово");
+    emit stateChanged();
+}
+void AppController::moveTab(const QString &path, int index) {
+    if (docs.moveTab(path, index))
+        persist();
 }
 bool AppController::guard(const QString &action, const QString &p) {
     pendingAction = action;
     pendingPath = p;
     bool dirty = action == "close" ? docs.dirty(p) : docs.anyDirty();
     if (dirty) {
-        emit confirmUnsaved("Есть несохранённые изменения. Сохранить их перед продолжением?");
-        return false;
+        autosaveTimer.stop();
+        QString err;
+        const bool saved = action == "close" ? docs.save(p, &err) : docs.saveAll(&err);
+        if (!saved) {
+            emit error(QStringLiteral("Автосохранение не выполнено: ") + err);
+            pendingAction.clear();
+            pendingPath.clear();
+            return false;
+        }
     }
     performPending();
     return false;
@@ -592,7 +715,7 @@ void AppController::performPending() {
         docs.active.clear();
         project.clear();
         search.setProject(QString(), QString());
-        packageManager.configure(QString(), runtime("tools/package-helper.py"));
+        packageManager.configure(QString(), runtime("tools/package-catalog.py"));
         currentPage = "welcome";
         emit stateChanged();
         emit documentsChanged();
@@ -700,6 +823,8 @@ void AppController::fileOperation(const QString &op, const QString &path, const 
         fs.cut = op == "cut";
     } else if (op == "paste")
         fs.paste(parent, &err);
+    else if (op == "move")
+        fs.move(path, name, &err);
     else if (op == "reveal")
         QDesktopServices::openUrl(QUrl::fromLocalFile(parent));
     if (!err.isEmpty())
@@ -733,6 +858,10 @@ void AppController::setRunTarget(const QString &p) {
     emit stateChanged();
 }
 void AppController::run() {
+    if (python.busy) {
+        emit error(QStringLiteral("Python ещё подготавливается. Вы можете продолжать редактировать код."));
+        return;
+    }
     if (running())
         return;
     if (config.values["general.saveBeforeRun"].toBool() && !saveAll())
@@ -837,57 +966,65 @@ void AppController::openExternalLink(const QString &value) {
     if (url.isValid() && QStringList{"http", "https"}.contains(url.scheme()))
         QDesktopServices::openUrl(url);
 }
-QVariant AppController::pluginHost(const QStringList &args) {
+void AppController::pluginHostAsync(const QStringList &args, std::function<void(QVariant)> done) {
     const QString executable = QFileInfo::exists(pythonPath()) ? pythonPath()
 #ifdef Q_OS_WIN
         : QStandardPaths::findExecutable("python");
 #else
         : QStandardPaths::findExecutable("python3");
 #endif
-    if (executable.isEmpty()) return QVariantMap{{"ok", false}, {"error", "Python не найден."}};
-    QProcess process;
+    if (executable.isEmpty()) { done(QVariantMap{{"ok", false}, {"error", "Python не найден."}}); return; }
+    auto *process = new QProcess(this);
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert("PYTHONPATH", runtime("tools") + QDir::listSeparator() + env.value("PYTHONPATH"));
     env.insert("PYTHONIOENCODING", "utf-8");
-    process.setProcessEnvironment(env);
+    process->setProcessEnvironment(env);
     const QString root = QDir(QFileInfo(config.path).absolutePath()).filePath("plugins");
-    process.start(executable, QStringList{runtime("tools/plugin-host.py"), root} + args);
-    if (!process.waitForFinished(30000)) {
-        process.kill();
-        return QVariantMap{{"ok", false}, {"error", "Плагин не ответил вовремя."}};
-    }
-    const auto data = QJsonDocument::fromJson(process.readAllStandardOutput());
-    if (data.isNull()) return QVariantMap{{"ok", false}, {"error", QString::fromUtf8(process.readAllStandardError())}};
-    return data.toVariant();
+    ++pluginJobs; emit pluginsBusyChanged();
+    const auto complete = [this, process, done](const QVariant &result) {
+        if (process->property("educodeCompleted").toBool()) return;
+        process->setProperty("educodeCompleted", true);
+        pluginJobs = qMax(0, pluginJobs - 1); emit pluginsBusyChanged();
+        done(result); process->deleteLater();
+    };
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [process, complete](int, QProcess::ExitStatus) {
+        const auto data = QJsonDocument::fromJson(process->readAllStandardOutput());
+        if (data.isNull()) complete(QVariantMap{{"ok", false}, {"error", QString::fromUtf8(process->readAllStandardError()).trimmed()}});
+        else complete(data.toVariant());
+    });
+    connect(process, &QProcess::errorOccurred, this, [process, complete](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) complete(QVariantMap{{"ok", false}, {"error", process->errorString()}});
+    });
+    QTimer::singleShot(30000, process, [process, complete] {
+        if (process->state() != QProcess::NotRunning) process->kill();
+        complete(QVariantMap{{"ok", false}, {"error", "Плагин не ответил вовремя."}});
+    });
+    process->start(executable, QStringList{runtime("tools/plugin-host.py"), root} + args);
 }
 void AppController::refreshPlugins() {
-    const auto result = pluginHost({"list"});
-    if (result.type() == QVariant::List) {
-        pluginCatalog = result.toList();
-        emit pluginsChanged();
-    }
+    pluginHostAsync({"list"}, [this](const QVariant &result) {
+        if (result.type() == QVariant::List) { pluginCatalog = result.toList(); emit pluginsChanged(); }
+        else { const auto errorText = result.toMap()["error"].toString(); if (!errorText.isEmpty()) emit error(errorText); }
+    });
 }
 void AppController::installPlugin(const QString &source) {
-    const auto result = pluginHost({"install", source}).toMap();
-    if (!result["ok"].toBool()) emit error(result["error"].toString());
-    refreshPlugins();
+    if (source.trimmed().isEmpty()) { emit error("Укажите папку, plugin.json или ZIP-ссылку."); return; }
+    pluginHostAsync({"install", source.trimmed()}, [this](const QVariant &value) { const auto result=value.toMap(); if (!result["ok"].toBool()) emit error(result["error"].toString()); refreshPlugins(); });
 }
 void AppController::togglePlugin(const QString &id, bool enabled) {
-    const auto result = pluginHost({"toggle", id, enabled ? "1" : "0"}).toMap();
-    if (!result["ok"].toBool()) emit error(result["error"].toString());
-    refreshPlugins();
+    pluginHostAsync({"toggle", id, enabled ? "1" : "0"}, [this](const QVariant &value) { const auto result=value.toMap(); if (!result["ok"].toBool()) emit error(result["error"].toString()); refreshPlugins(); });
 }
 void AppController::removePlugin(const QString &id) {
-    const auto result = pluginHost({"remove", id}).toMap();
-    if (!result["ok"].toBool()) emit error(result["error"].toString());
-    refreshPlugins();
+    pluginHostAsync({"remove", id}, [this](const QVariant &value) { const auto result=value.toMap(); if (!result["ok"].toBool()) emit error(result["error"].toString()); refreshPlugins(); });
 }
 void AppController::pluginAction(const QString &id, const QString &command) {
     const QVariantMap context{{"project", project}, {"activeFile", docs.active},
                               {"settings", config.values["extensions"]}};
-    const auto result = pluginHost({"run", id, command, QString::fromUtf8(QJsonDocument::fromVariant(context).toJson(QJsonDocument::Compact))}).toMap();
-    if (!result["ok"].toBool()) emit error(result["error"].toString());
-    else emit pluginResult(id, result["result"].toString());
+    pluginHostAsync({"run", id, command, QString::fromUtf8(QJsonDocument::fromVariant(context).toJson(QJsonDocument::Compact))}, [this,id](const QVariant &value) {
+        const auto result=value.toMap(); if (!result["ok"].toBool()) emit error(result["error"].toString());
+        else emit pluginResult(id, result["result"].type()==QVariant::String ? result["result"].toString() : QString::fromUtf8(QJsonDocument::fromVariant(result["result"]).toJson(QJsonDocument::Indented)));
+    });
 }
 QVariantList AppController::pluginSearchResults(const QString &query) const {
     QVariantList results;
@@ -960,6 +1097,28 @@ QString AppController::logPath() const {
 }
 QString AppController::applicationVersion() const {
     return QCoreApplication::applicationVersion();
+}
+bool AppController::setProjectPython(const QString &path) {
+    if (project.isEmpty()) return false;
+    const QFileInfo executable(path.trimmed());
+    if (!executable.isFile() || !executable.isExecutable()) {
+        emit error(QStringLiteral("Выберите существующий исполняемый файл Python."));
+        return false;
+    }
+    if (runner.running() || packageManager.busy()) {
+        emit error(QStringLiteral("Дождитесь завершения программы или операции с библиотеками."));
+        return false;
+    }
+    const auto resolved = executable.canonicalFilePath();
+    if (resolved == pythonPath()) return true;
+    prefs.setValue("projects/" + project + "/python", resolved);
+    terminal.stop();
+    packageManager.configure(resolved, runtime("tools/package-catalog.py"));
+    search.setProject(project, resolved);
+    assistant.configure(config.values, runtime("tools/ai-agent.py"), control.endpointPath, resolved);
+    language.start(node(), runtime("node_modules/pyright/dist/pyright-langserver.js"), project, resolved);
+    emit stateChanged();
+    return true;
 }
 bool AppController::setSetting(const QString &key, const QVariant &value) {
     Log::write("CONFIG", "Set " + key);
@@ -1055,6 +1214,12 @@ QString AppController::taskSummary() const {
                              : QStringLiteral("Фоновые задачи: %1").arg(tasks.size());
 }
 void AppController::beginTask(const QString &id, const QString &title, const QString &detail, int progress) {
+    if (tasks.contains(id) && tasks[id].value("progress").toInt() < 100) {
+        if (tasks[id].value("detail").toString() == detail && tasks[id].value("progress").toInt() == progress) return;
+        tasks[id]["title"] = title;
+        updateTask(id, detail, progress);
+        return;
+    }
     tasks[id] = QVariantMap{{"id", id}, {"title", title}, {"detail", detail}, {"progress", progress},
                             {"startedMs", QDateTime::currentMSecsSinceEpoch()}};
     Log::write("TASK", QString("%1 started; progress=%2; %3").arg(id).arg(progress).arg(detail));

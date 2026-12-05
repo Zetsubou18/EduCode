@@ -6,8 +6,9 @@ Rectangle {
  id: packagesPage
  color: C.Theme.background
  property var manager: backend.packages
+ property string selectedPackage: ""
  property string selectedVersion: manager.details.version || ""
- function installedVersion(name) { var key=String(name||"").toLowerCase(); for(var i=0;i<manager.items.length;i++){var item=manager.items[i]||{};if(item.installed&&String(item.name||"").toLowerCase()===key)return String(item.version||"");}return ""; }
+ function installedVersion(name) { var key=String(name||"").toLowerCase(); for(var i=0;i<manager.installedItems.length;i++){var item=manager.installedItems[i]||{};if(item.installed&&String(item.name||"").toLowerCase()===key)return String(item.version||"");}return ""; }
  RowLayout {
   anchors.fill: parent; anchors.margins: 10; spacing: 10
   Rectangle {
@@ -18,6 +19,8 @@ Rectangle {
      C.ActionButton { visible: packageSearch.text!==""; glyph: "close"; implicitWidth: 34; hint: "Очистить поиск"; onClicked: {packageSearch.clear();packageSearch.forceActiveFocus();} }
      C.ActionButton { glyph: "refresh"; implicitWidth: 34; hint: "Обновить список"; enabled: !manager.busy; onClicked: manager.refresh() }
     }
+    Text { text: packageSearch.text.trim()==="" ? "Установленные библиотеки · "+manager.installedItems.length : "Результаты поиска"; color: C.Theme.text; font.pixelSize: 12 }
+    C.TaskProgress { Layout.fillWidth: true; visible: manager.searching; value: 0; Layout.preferredHeight: 3 }
     Text { text: manager.status; color: C.Theme.faint; font.pixelSize: 11 }
     ListView {
      id: packageList; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 3; model: manager.items
@@ -25,7 +28,7 @@ Rectangle {
       width: packageList.width; height: 48; radius: 5; color: packageMouse.containsMouse ? C.Theme.hover : "transparent"
       Column { anchors.left: parent.left; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: parent.width-20; spacing: 3
        Text { text: modelData.name; color: C.Theme.text; font.pixelSize: 13; elide: Text.ElideRight; width: parent.width }
-       Text { text: modelData.installed ? modelData.version+(modelData.latest ? "  →  "+modelData.latest : "") : (modelData.version||"")+" · PyPI"; color: modelData.latest ? "#d2b080" : C.Theme.faint; font.pixelSize: 10 }
+       Text { text: modelData.installed ? "Установлено · "+modelData.version+(modelData.latest ? "  →  "+modelData.latest : "") : (modelData.version||"")+" · PyPI"; color: modelData.latest ? "#d2b080" : C.Theme.faint; font.pixelSize: 10 }
       }
       MouseArea { id: packageMouse; anchors.fill: parent; hoverEnabled: true; onClicked: manager.select(modelData.name) }
      }
@@ -35,12 +38,10 @@ Rectangle {
   }
   Rectangle {
    Layout.fillWidth: true; Layout.fillHeight: true; color: C.Theme.editor; radius: 6
-   ScrollView { id: packageDetailsScroll; anchors.fill: parent; anchors.margins: 18; clip: true; contentWidth: availableWidth
-    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-    ColumnLayout { width: packageDetailsScroll.availableWidth; spacing: 12
+   ColumnLayout { anchors.fill: parent; anchors.margins: 18; spacing: 12
      Text { text: manager.details.name || "Выберите библиотеку"; color: C.Theme.text; font.pixelSize: 22; font.weight: Font.DemiBold }
-     Text { visible: !!manager.details.version; text: "Версия "+(manager.details.version||"")+(manager.details.requiresPython ? " · Python "+manager.details.requiresPython : ""); color: C.Theme.muted; font.pixelSize: 12 }
-     Text { text: manager.details.summary || "Слева показаны библиотеки виртуального окружения. Введите точное имя пакета, чтобы найти его на PyPI."; color: C.Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
+     Text { visible: !!manager.details.version; text: "Версия "+(manager.details.version||"")+(manager.details.requiresPython ? " · Python "+manager.details.requiresPython : ""); color: C.Theme.muted; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
+     Text { text: manager.details.summary || "Слева показаны библиотеки виртуального окружения. Введите часть названия, чтобы найти пакет на PyPI."; color: C.Theme.muted; font.pixelSize: 13; wrapMode: Text.Wrap; Layout.fillWidth: true }
      RowLayout { id: packageActions; visible: !!manager.details.name; Layout.fillWidth: true
       property string installedVersion: packagesPage.installedVersion(manager.details.name)
       property bool installed: installedVersion!==""
@@ -53,17 +54,11 @@ Rectangle {
       C.ActionButton { visible: !!manager.details.home; text: "Сайт"; subtle: true; onClicked: backend.openBrowser(manager.details.home) }
      }
      Rectangle { Layout.fillWidth: true; height: 1; color: C.Theme.border }
-     Text {
-      text: manager.details.description || ""
-      textFormat: String(manager.details.descriptionContentType||"").toLowerCase().indexOf("markdown")>=0 ? Text.MarkdownText : Text.PlainText
-      color: C.Theme.muted; linkColor: "#56a8f5"; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true
-      onLinkActivated: backend.openBrowser(link)
-     }
-    }
+     C.EmbeddedView { resource: "package-readme.html"; Layout.fillWidth: true; Layout.fillHeight: true; settings.localContentCanAccessRemoteUrls: true }
    }
    BusyIndicator { anchors.centerIn: parent; running: manager.busy; visible: running }
   }
  }
- Connections { target: manager; function onChanged(){if(manager.details&&manager.details.version)packagesPage.selectedVersion=manager.details.version;} }
- Component.onCompleted: manager.refresh()
+ Connections { target: manager; function onChanged(){if(manager.details&&manager.details.name!==packagesPage.selectedPackage){packagesPage.selectedPackage=manager.details.name||"";packagesPage.selectedVersion=manager.details.version||"";}} }
+ Component.onCompleted: manager.warmCatalog()
 }

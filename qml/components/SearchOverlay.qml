@@ -17,10 +17,11 @@ Popup {
   RowLayout {
    Layout.fillWidth: true
    Icon { name: "search"; color: Theme.muted }
-   Input { id: query; Layout.fillWidth: true; placeholderText: backend.translate("Файл, фрагмент кода или выражение: (12 + 8) / 4",backend.configuration["general.language"]); onTextChanged: {list.currentIndex=0;backend.searchQuery(text);} onAccepted: popup.choose(list.currentIndex)
+   Input { id: query; Layout.fillWidth: true; selectByMouse: true; placeholderText: backend.translate("Файл, фрагмент кода или выражение: (12 + 8) / 4",backend.configuration["general.language"]); onTextChanged: {list.currentIndex=0;backend.searchQuery(text);} onAccepted: popup.choose(list.currentIndex)
     Keys.onDownPressed: list.currentIndex=Math.min(list.count-1,list.currentIndex+1)
     Keys.onUpPressed: list.currentIndex=Math.max(0,list.currentIndex-1)
    }
+   ActionButton { visible: query.text!==""; glyph: "clear-all"; subtle: true; hint: backend.translate("Очистить поиск",backend.configuration["general.language"]); onClicked: {query.clear();query.forceActiveFocus();} }
    ActionButton { glyph: "close"; subtle: true; onClicked: popup.close() }
   }
   ListView {

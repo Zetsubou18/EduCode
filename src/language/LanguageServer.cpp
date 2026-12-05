@@ -2,6 +2,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QUrl>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
 LanguageServer::LanguageServer(QObject *p) : QObject(p) {
     connect(&process, &QProcess::readyReadStandardOutput, this, &LanguageServer::read);
     connect(&process, &QProcess::started, this, [this] {
@@ -12,7 +16,10 @@ LanguageServer::LanguageServer(QObject *p) : QObject(p) {
             {"params",
              QJsonObject{
                  {"processId", QJsonValue::Null},
-                 {"rootUri", QUrl::fromLocalFile(root).toString()},
+                {"rootUri", QUrl::fromLocalFile(analysisRoot).toString()},
+                 {"workspaceFolders", QJsonArray{QJsonObject{
+                     {"uri", QUrl::fromLocalFile(analysisRoot).toString()},
+                     {"name", QFileInfo(root).fileName()}}}},
                  {"capabilities",
                   QJsonObject{
                       {"textDocument",
@@ -56,6 +63,42 @@ void LanguageServer::start(const QString &n, const QString &s, const QString &r,
     stop();
     root = r;
     python = py;
+    const QString publicConfig = QDir(root).filePath("pyrightconfig.json");
+    if (QFileInfo::exists(publicConfig)) {
+        QFile old(publicConfig);
+        if (old.open(QIODevice::ReadOnly)) {
+            const auto object = QJsonDocument::fromJson(old.readAll()).object();
+            const QSet<QString> legacyKeys{"typeCheckingMode", "strictListInference",
+                                           "strictDictionaryInference", "strictSetInference"};
+            QSet<QString> actual;
+            for (auto it = object.begin(); it != object.end(); ++it) actual.insert(it.key());
+            if (actual == legacyKeys && object.value("typeCheckingMode") == "basic" &&
+                object.value("strictListInference") == true &&
+                object.value("strictDictionaryInference") == true &&
+                object.value("strictSetInference") == true) {
+                old.close();
+                QFile::remove(publicConfig);
+            }
+        }
+    }
+    // Pyright only accepts strict container inference in a project config. Keep EduCode's
+    // private defaults outside the student's project tree and never replace user settings.
+    const QString configDir = QDir(root).filePath(".educode");
+    const QString configPath = QDir(configDir).filePath("pyrightconfig.json");
+    if (!QFileInfo::exists(publicConfig) &&
+        !QFileInfo::exists(QDir(root).filePath("pyproject.toml"))) {
+        QDir().mkpath(configDir);
+        QSaveFile config(configPath);
+        const auto bytes = QJsonDocument(QJsonObject{
+            {"include", QJsonArray{"../**/*.py"}}, {"typeCheckingMode", "basic"},
+            {"strictListInference", true},
+            {"strictDictionaryInference", true}, {"strictSetInference", true}}).toJson();
+        if (config.open(QIODevice::WriteOnly) && config.write(bytes) == bytes.size()) config.commit();
+    } else {
+        QFile::remove(configPath);
+    }
+    analysisRoot = QFileInfo::exists(publicConfig) || QFileInfo::exists(QDir(root).filePath("pyproject.toml"))
+                       ? root : configDir;
     process.setWorkingDirectory(root);
     process.start(n, {s, "--stdio"});
 }
@@ -95,7 +138,13 @@ void LanguageServer::handle(const QJsonObject &obj) {
         ready = true;
         send({{"jsonrpc", "2.0"}, {"method", "initialized"}, {"params", QJsonObject{}}});
         QJsonObject analysis{{"diagnosticMode", "openFilesOnly"},
+                             // EduCode's default inspection profile follows a run-first teaching IDE:
+                             // report syntax/name errors, but do not present optional values and
+                             // third-party stub incompatibilities as broken, runnable programs.
                              {"typeCheckingMode", "basic"},
+                             {"strictListInference", true},
+                             {"strictDictionaryInference", true},
+                             {"strictSetInference", true},
                              {"autoSearchPaths", true},
                              {"useLibraryCodeForTypes", true},
                              {"diagnosticSeverityOverrides",
@@ -120,6 +169,9 @@ void LanguageServer::handle(const QJsonObject &obj) {
                 else if (section == "python.analysis")
                     arr.append(QJsonObject{{"diagnosticMode", "openFilesOnly"},
                                            {"typeCheckingMode", "basic"},
+                                           {"strictListInference", true},
+                                           {"strictDictionaryInference", true},
+                                           {"strictSetInference", true},
                                            {"autoSearchPaths", true},
                                            {"useLibraryCodeForTypes", true},
                                            {"diagnosticSeverityOverrides",
@@ -139,6 +191,7 @@ void LanguageServer::handle(const QJsonObject &obj) {
 }
 
 void LanguageServer::configure(const QStringList &paths) {
+    if (extraPaths == paths) return;
     extraPaths = paths;
     if (ready)
         send({{"jsonrpc", "2.0"},
@@ -150,6 +203,9 @@ void LanguageServer::configure(const QStringList &paths) {
                                                        {"analysis",
                                                         QJsonObject{{"diagnosticMode", "openFilesOnly"},
                                                                     {"typeCheckingMode", "basic"},
+                                                                    {"strictListInference", true},
+                                                                    {"strictDictionaryInference", true},
+                                                                    {"strictSetInference", true},
                                                                     {"autoSearchPaths", true},
                                                                     {"useLibraryCodeForTypes", true},
                                                                     {"diagnosticSeverityOverrides",

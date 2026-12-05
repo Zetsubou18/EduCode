@@ -1,0 +1,80 @@
+const {spawn,execFileSync}=require('child_process');
+const fs=require('fs'),path=require('path'),assert=require('assert');
+const root=path.resolve(__dirname,'..'),bundle=process.env.EDUCODE_TEST_BUNDLE||path.join(root,'out/build/educode-qt5-release/EduCode');
+const project=path.join(root,'.runtime/regression-update');
+fs.mkdirSync(path.join(project,'folder'),{recursive:true});
+fs.writeFileSync(path.join(project,'a.py'),'value = 42\n');
+fs.writeFileSync(path.join(project,'b.py'),'items = [1, True, "test"]\n');
+const largeFile=path.join(project,'large.py');fs.writeFileSync(largeFile,Array.from({length:8000},(_,i)=>`value_${i} = ${i}`).join('\n')+'\n');
+const port=Number(process.env.EDUCODE_TEST_PORT||9352);
+const app=spawn(path.join(bundle,'EduCode.exe'),[project],{windowsHide:true,env:{...process.env,EDUCODE_TEST_MODE:'1',QTWEBENGINE_REMOTE_DEBUGGING:String(port),EDUCODE_SCREENSHOT:path.join(root,'out/regression-update.png'),EDUCODE_SCREENSHOT_DELAY:'180000',EDUCODE_LOG:path.join(root,'out/regression-update.log')}});
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));let client;
+class Client {
+ constructor(url){this.ws=new WebSocket(url);this.id=0;this.pending=new Map();this.ready=new Promise(r=>this.ws.onopen=r);this.ws.onmessage=e=>{const m=JSON.parse(e.data);if(this.pending.has(m.id)){this.pending.get(m.id)(m);this.pending.delete(m.id);}};}
+ async eval(expression){await this.ready;const result=await new Promise(r=>{const id=++this.id;this.pending.set(id,r);this.ws.send(JSON.stringify({id,method:'Runtime.evaluate',params:{expression,returnByValue:true,awaitPromise:true}}));});if(result.result.exceptionDetails)throw Error(JSON.stringify(result.result.exceptionDetails));return result.result.result.value;}
+ async wait(expression){for(let n=0;n<150;n++){try{if(await this.eval(expression))return;}catch{}await sleep(100);}throw Error(expression);}
+}
+(async()=>{try{
+ for(let i=0;i<100;i++){try{const pages=await fetch(`http://127.0.0.1:${port}/json/list`).then(r=>r.json());const page=pages.find(p=>p.url.includes('editor.html'));if(page){client=new Client(page.webSocketDebuggerUrl);break;}}catch{}await sleep(100);}
+ assert(client);await client.wait('typeof host!=="undefined"&&!!host&&!!editor');
+ await client.eval('host.installPlugin('+JSON.stringify(path.join(root,'plugins/git'))+');true');
+ await client.wait('!host.pluginsBusy&&host.plugins.some(p=>p.manifestId==="git")');
+ const pluginId=await client.eval('host.plugins.find(p=>p.manifestId==="git").id');
+ await client.eval('host.installPlugin('+JSON.stringify(path.join(root,'plugins/git'))+');true');
+ await client.wait('!host.pluginsBusy&&host.plugins.filter(p=>p.manifestId==="git").length===1');
+ await client.eval('host.settings();true');await sleep(300);assert.equal(await client.eval('host.page'),'settings');await client.eval('host.back();true');
+ await client.eval('host.removePlugin('+JSON.stringify(pluginId)+');true');await client.wait('!host.pluginsBusy&&!host.plugins.some(p=>p.id==='+JSON.stringify(pluginId)+')');console.log('PASS asynchronous plugin install/update/settings/remove');
+ await client.eval('host.openFile('+JSON.stringify(path.join(project,'a.py'))+');host.openFile('+JSON.stringify(path.join(project,'b.py'))+');true');
+ await client.wait('host.tabs.some(t=>t.name==="a.py")&&host.tabs.some(t=>t.name==="b.py")');await sleep(500);
+ assert.equal(await client.eval('displayType("Literal[42]")'),'int');
+ assert.equal(await client.eval('displayType("Literal[4.2]")'),'float');
+ console.log('PASS int/float hover display');
+ await client.wait('serverReady');
+ await client.eval('host.openFile('+JSON.stringify(path.join(project,'b.py'))+');true');await sleep(1000);
+ const hover=await client.eval('request("textDocument/hover",{textDocument:{uri:uri(activePath)},position:{line:0,character:2}})');
+ console.log('Collection hover',JSON.stringify(hover));
+ assert(/list\[.*int.*bool.*str/.test(JSON.stringify(hover)));
+ const before=await client.eval('host.tabs.map(t=>t.name)');
+ await client.eval('host.command("test-ui-drag 295 77 465 77");true');await sleep(600);
+ const after=await client.eval('host.tabs.map(t=>t.name)');assert.notDeepEqual(after,before);console.log('PASS actual tab mouse drag',after);
+ const rows=await client.eval('host.files');console.log('Tree rows',rows.map(r=>r.name));
+ const y=name=>165+31*rows.findIndex(r=>r.name===name);
+ await client.eval('host.command('+JSON.stringify(`test-ui-drag 100 ${y('a.py')} 100 ${y('folder')}`)+');true');await sleep(700);
+ assert(fs.existsSync(path.join(project,'folder/a.py')));console.log('PASS actual file mouse drag into folder');
+ await client.eval('host.toggleFolder('+JSON.stringify(path.join(project,'folder').replaceAll('\\','/'))+');true');await sleep(500);
+ const expanded=await client.eval('host.files');const ay=165+31*expanded.findIndex(r=>r.name==='a.py');
+ await client.eval('host.command('+JSON.stringify(`test-ui-drag 100 ${ay} 100 400`)+');true');await sleep(700);
+ assert(fs.existsSync(path.join(project,'a.py')));console.log('PASS actual file mouse drag back to root');
+ await client.eval('host.command('+JSON.stringify('test-ui-shot '+path.join(root,'out/regression-drag.png'))+');true');
+ await client.eval('host.command("test-ui-click 735 580 left");host.packages.select("colorama");true');
+ await client.wait('host.packages.details.name==="colorama"');
+ assert.equal(await client.eval('host.packages.details.descriptionContentType'),'text/html');
+ await client.eval('host.command("test-ui-drag 900 554 900 310");true');await sleep(700);
+ await client.eval('host.command('+JSON.stringify('test-ui-shot '+path.join(root,'out/regression-colorama.png'))+');true');console.log('PASS Colorama HTML details');
+ assert((await client.eval('host.packages.installedItems')).some(item=>item.name==='pip'));
+ const searchStart=Date.now();
+ await client.eval('host.packages.search("colorama");true');
+ await client.wait('host.packages.items.length>1&&host.packages.items[0].name==="colorama"');
+ console.log('PASS ranked package search',Date.now()-searchStart,'ms');
+ await client.eval('host.packages.search("");true');
+ await client.wait('host.packages.items.some(item=>item.name==="pip"&&item.installed)');
+ console.log('PASS installed packages restored after clearing search');
+ await client.eval('host.openFile('+JSON.stringify(largeFile)+');true');await client.wait('activePath.endsWith("large.py")');
+ const editMs=await client.eval('(()=>{const t=performance.now(),line=editor.getModel().getLineCount();editor.executeEdits("performance",[{range:new monaco.Range(line,1,line,1),text:"# changed\\n"}]);return performance.now()-t;})()');
+ assert(editMs<250,`large-file edit blocked UI for ${editMs} ms`);await client.wait('host.tabs.some(tab=>tab.name==="large.py"&&tab.modified)');await sleep(700);assert(fs.readFileSync(largeFile,'utf8').includes('# changed'));console.log('PASS incremental large-file edit',Math.round(editMs),'ms');
+ const systemPython=execFileSync('python',['-c','import sys;print(sys.executable)'],{encoding:'utf8',windowsHide:true}).trim().replaceAll('\\','/');
+ await client.wait('!host.packages.busy');
+ const projectPython=await client.eval('host.pythonPath');
+ assert.equal(await client.eval('new Promise(resolve=>host.setProjectPython('+JSON.stringify(systemPython)+',resolve))'),true);
+ await client.wait('host.pythonPath==='+JSON.stringify(systemPython));
+ await client.wait('!host.packages.busy');
+ assert.equal(await client.eval('new Promise(resolve=>host.setProjectPython('+JSON.stringify(projectPython)+',resolve))'),true);
+ console.log('PASS interpreter switch and restore');
+ const name='startup-'+Date.now();
+ await client.eval('host.createProject('+JSON.stringify(name)+','+JSON.stringify(systemPython)+','+JSON.stringify(path.join(root,'.runtime'))+');true');
+ await client.wait('host.page==="ide"&&host.projectPath.endsWith('+JSON.stringify(name)+')');
+ assert.equal(await client.eval('host.busy'),true);
+ console.log('PASS editor visible while environment prepares');
+ await client.wait('!host.busy&&host.tabs.some(tab=>tab.name==="main.py")');
+ console.log('PASS environment finishes in editor');
+ }finally{if(client)client.ws.close();app.kill();}})().catch(e=>{console.error(e);process.exitCode=1;});

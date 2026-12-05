@@ -28,6 +28,7 @@ class ProcessRunner : public QObject {
     QTimer timer;
     QString pending;
     std::unique_ptr<QTextDecoder> decoder;
+    std::unique_ptr<QTextDecoder> errorDecoder;
     void drain();
     void flush();
 };

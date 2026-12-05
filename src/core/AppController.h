@@ -5,6 +5,7 @@
 #include "Documents.h"
 #include "TeacherSession.h"
 #include "ai/AiAssistant.h"
+#include "ai/InlineCompletion.h"
 #include "language/LanguageServer.h"
 #include "packages/PackageManager.h"
 #include "platform/TerminalSession.h"
@@ -17,7 +18,9 @@
 #include <QNetworkAccessManager>
 #include <QSettings>
 #include <QSystemTrayIcon>
+#include <QTimer>
 #include <QVariantList>
+#include <functional>
 class AppController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList searchResults READ searchResults NOTIFY searchChanged)
@@ -45,8 +48,10 @@ class AppController : public QObject {
     Q_PROPERTY(int unreadNotifications READ unreadNotifications NOTIFY notificationsChanged)
     Q_PROPERTY(QVariantList editorActions READ editorActions NOTIFY editorActionsChanged)
     Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged)
+    Q_PROPERTY(bool pluginsBusy READ pluginsBusy NOTIFY pluginsBusyChanged)
     Q_PROPERTY(QObject *packages READ packages CONSTANT)
     Q_PROPERTY(QObject *ai READ ai CONSTANT)
+    Q_PROPERTY(QObject *inlineCompletion READ inlineCompletion CONSTANT)
     Q_PROPERTY(QObject *teacher READ teacher CONSTANT)
     Q_PROPERTY(bool consoleHasError READ consoleHasError NOTIFY stateChanged)
     Q_PROPERTY(QVariantList backgroundTasks READ backgroundTasks NOTIFY tasksChanged)
@@ -62,6 +67,7 @@ class AppController : public QObject {
     QObject *ai() {
         return &assistant;
     }
+    QObject *inlineCompletion() { return &inlineCompletionService; }
     bool consoleHasError() const {
         return hasConsoleError;
     }
@@ -86,6 +92,7 @@ class AppController : public QObject {
         return actionCatalog;
     }
     QVariantList plugins() const { return pluginCatalog; }
+    bool pluginsBusy() const { return pluginJobs > 0; }
     Q_INVOKABLE void refreshPlugins();
     Q_INVOKABLE void installPlugin(const QString &source);
     Q_INVOKABLE void togglePlugin(const QString &id, bool enabled);
@@ -94,6 +101,7 @@ class AppController : public QObject {
     Q_INVOKABLE QVariantList pluginSearchResults(const QString &query) const;
     Q_INVOKABLE QString translate(const QString &source, const QString &locale) const;
     Q_INVOKABLE bool setSetting(const QString &key, const QVariant &value);
+    Q_INVOKABLE bool setProjectPython(const QString &path);
     Q_INVOKABLE bool notify(const QString &title, const QString &message);
     Q_INVOKABLE void clearNotifications();
     Q_INVOKABLE void markNotificationsRead();
@@ -130,7 +138,7 @@ class AppController : public QObject {
         return currentStatus;
     }
     QString pythonPath() const {
-        return PythonEnvironment::interpreter(project);
+        return prefs.value("projects/" + project + "/python", PythonEnvironment::interpreter(project)).toString();
     }
     QString runTarget() const {
         return target;
@@ -163,9 +171,12 @@ class AppController : public QObject {
     Q_INVOKABLE void prepareEnvironment(const QString &path, const QString &pythonPath);
     Q_INVOKABLE void addPython(const QString &url);
     Q_INVOKABLE void openFile(const QString &path, int line = 0, int column = 0);
+    Q_INVOKABLE void openTraceback(const QString &path, int line, int column, const QString &source);
     Q_INVOKABLE void editDocument(const QString &path, const QString &text);
+    Q_INVOKABLE void editDocumentRange(const QString &path, int offset, int removed, const QString &text);
     Q_INVOKABLE bool save();
     Q_INVOKABLE bool saveAll();
+    Q_INVOKABLE void moveTab(const QString &path, int index);
     Q_INVOKABLE void closeTab(const QString &path);
     Q_INVOKABLE void home();
     Q_INVOKABLE void settings();
@@ -212,6 +223,7 @@ class AppController : public QObject {
     void notificationsChanged();
     void editorActionsChanged();
     void pluginsChanged();
+    void pluginsBusyChanged();
     void pluginResult(const QString &id, const QString &result);
     void sidebarRequested(int index);
     void browserRequested(const QString &url);
@@ -245,6 +257,7 @@ class AppController : public QObject {
     QNetworkAccessManager updateNetwork;
     QVariantList notificationHistory, actionCatalog;
     QVariantList pluginCatalog;
+    int pluginJobs = 0;
     int unread = 0;
     SearchService search;
     Documents docs;
@@ -255,6 +268,7 @@ class AppController : public QObject {
     TerminalSession terminal;
     PackageManager packageManager;
     AiAssistant assistant;
+    InlineCompletion inlineCompletionService;
     QSettings prefs;
     QString project, currentPage = "welcome", previousPage = "welcome", currentStatus = "Готово", target;
     QString pendingAction, pendingPath;
@@ -265,7 +279,9 @@ class AppController : public QObject {
     bool editorConnected = false;
     QString consoleBuffer, terminalBuffer;
     bool hasConsoleError = false;
+    bool updateCheckScheduled = false, updateCheckInFlight = false;
     QMap<QString, QVariantMap> tasks;
+    QTimer autosaveTimer;
     QString node() const;
     QString runtime(const QString &relative) const;
     void activate(int line = 0, int column = 0);
@@ -274,10 +290,13 @@ class AppController : public QObject {
     void relocateDocuments(const QString &from, const QString &to);
     void performPending();
     bool guard(const QString &action, const QString &path = QString());
-    QVariant pluginHost(const QStringList &args);
+    void pluginHostAsync(const QStringList &args, std::function<void(QVariant)> done);
     void beginTask(const QString &id, const QString &title, const QString &detail, int progress = 0);
     void updateTask(const QString &id, const QString &detail, int progress);
     void finishTask(const QString &id, const QString &detail = QString());
     void writeAutoSnapshot();
+    void autosave();
     void checkForUpdates();
+    void scheduleUpdateCheck(int delayMs);
+    void restartApplication();
 };

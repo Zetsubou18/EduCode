@@ -12,7 +12,7 @@ Item {
  property var titles: ["Уведомления","Браузер","Лира"].map(function(s){return backend.translate(s,backend.configuration["general.language"]);})
  property var pluginPanels: backend.plugins.filter(function(p){return p.enabled&&p.sidebar&&p.sidebar.url;})
  onPluginPanelsChanged: if(activePanel>=3 && !pluginPanels[activePanel-3]){activePanel=-1;panelWidth=0;}
- property string pluginOutput: ""
+ property var pluginOutputs: ({})
  function toggle(index){if(activePanel===index){panelWidth=0;activePanel=-1;}else{activePanel=index;panelWidth=Math.min(440,width*0.45);if(index===0)backend.markNotificationsRead();if(index===1)browserCreated=true;}}
  Behavior on panelWidth { NumberAnimation { duration: 180; easing.type: Easing.InOutCubic } }
  property real occupiedWidth: panelWidth+44
@@ -80,9 +80,10 @@ Item {
         delegate: Rectangle {
          width: chatMessages.width; height: messageText.implicitHeight+42; radius: 7; color: modelData.role==="user" ? C.Theme.accentSurface : C.Theme.surface
          Column { anchors.fill: parent; anchors.margins: 10; spacing: 5
-          Row { width: parent.width
-           Text { text: modelData.role==="user" ? "Вы" : "Лира"; color: modelData.role==="user" ? C.Theme.text : C.Theme.accent; font.pixelSize: 11; font.weight: Font.DemiBold; width: parent.width-45 }
+          RowLayout { width: parent.width
+           Text { text: modelData.role==="user" ? "Вы" : "Лира"; color: modelData.role==="user" ? C.Theme.text : C.Theme.accent; font.pixelSize: 11; font.weight: Font.DemiBold; Layout.fillWidth: true }
            Text { text: modelData.time||""; color: C.Theme.faint; font.pixelSize: 9 }
+           C.ActionButton { glyph: "copy"; subtle: true; implicitWidth: 24; implicitHeight: 24; hint: backend.translate("Копировать",backend.configuration["general.language"]); onClicked: backend.copyText(modelData.content) }
           }
           Text { id: messageText; width: parent.width; text: modelData.content; textFormat: Text.MarkdownText; color: C.Theme.text; linkColor: C.Theme.accent; font.pixelSize: 12; wrapMode: Text.Wrap; onLinkActivated: {if(link.indexOf("http")===0)backend.openBrowser(link);else backend.openProjectLink(link);} }
          }
@@ -98,6 +99,11 @@ Item {
        TextArea { id: aiInput; Layout.fillWidth: true; Layout.preferredHeight: 86; enabled: !backend.ai.busy; placeholderText: dock.aiModel ? "Напишите Лире…" : "Выберите модель в настройках ИИ"; color: C.Theme.text; placeholderTextColor: C.Theme.faint; font.pixelSize: 12; wrapMode: TextEdit.Wrap; selectByMouse: true; background: Rectangle { color: C.Theme.editor; border.color: aiInput.activeFocus?C.Theme.accent:C.Theme.border; radius: 6 }
         Keys.onPressed: {if(event.key===Qt.Key_Return&&(event.modifiers&Qt.ControlModifier)){sendButton.clicked();event.accepted=true;}}
        }
+       RowLayout { Layout.fillWidth: true; spacing: 5
+        C.ActionButton { text: backend.translate("Объяснить код",backend.configuration["general.language"]); subtle: true; implicitHeight: 27; enabled: !backend.ai.busy&&backend.activePath!==""; onClicked: {aiInput.text="Объясни активный файл простыми словами: что делает код, где возможны ошибки и как его улучшить.";aiInput.forceActiveFocus();} }
+        C.ActionButton { text: backend.translate("Исправить ошибку",backend.configuration["general.language"]); subtle: true; implicitHeight: 27; enabled: !backend.ai.busy&&(backend.consoleHasError||backend.problems.length>0); onClicked: {aiInput.text="Проанализируй текущие ошибки редактора и консоли. Найди причину, предложи минимальное исправление и внеси его только после проверки контекста.";aiInput.forceActiveFocus();} }
+        Item { Layout.fillWidth: true }
+       }
        RowLayout { Layout.fillWidth: true
         Text { text: backend.translate("Ctrl+Enter — отправить",backend.configuration["general.language"]); color: C.Theme.faint; font.pixelSize: 10; Layout.fillWidth: true }
         C.ActionButton { text: backend.translate("Повторить запрос",backend.configuration["general.language"]); subtle: true; enabled: !backend.ai.busy && backend.ai.messages.some(function(m){return m.role==="user";}); onClicked: backend.ai.retry() }
@@ -105,13 +111,14 @@ Item {
        }
       }
      }
-     Repeater { model: dock.pluginPanels
-      ColumnLayout { anchors.fill: parent; visible: dock.activePanel===3+index
-       WebEngineView { Layout.fillWidth: true; Layout.preferredHeight: 190; url: modelData.sidebar.url
+     Loader { anchors.fill: parent; active: dock.activePanel>=3&&dock.pluginPanels[dock.activePanel-3]!==undefined; visible: active; sourceComponent: pluginPanelComponent }
+     Component { id: pluginPanelComponent
+      ColumnLayout { property var plugin: dock.pluginPanels[dock.activePanel-3]; anchors.fill: parent
+       WebEngineView { Layout.fillWidth: true; Layout.preferredHeight: 190; url: parent.plugin.sidebar.url
         settings.localContentCanAccessRemoteUrls: false; settings.javascriptCanOpenWindows: false
-        onNavigationRequested: {var link=request.url.toString(),prefix=modelData.sidebar.url+"?command=";if(link.indexOf(prefix)===0){request.action=WebEngineNavigationRequest.IgnoreRequest;backend.pluginAction(modelData.id,decodeURIComponent(link.substring(prefix.length)));}else if(link!==modelData.sidebar.url)request.action=WebEngineNavigationRequest.IgnoreRequest;}
+        onNavigationRequested: {var link=request.url.toString(),prefix=parent.plugin.sidebar.url+"?command=";if(link.indexOf(prefix)===0){request.action=WebEngineNavigationRequest.IgnoreRequest;backend.pluginAction(parent.plugin.id,decodeURIComponent(link.substring(prefix.length)));}else if(link!==parent.plugin.sidebar.url)request.action=WebEngineNavigationRequest.IgnoreRequest;}
        }
-       TextArea { Layout.fillWidth: true; Layout.fillHeight: true; readOnly: true; text: dock.pluginOutput; color: C.Theme.text; font.family: "Consolas"; font.pixelSize: 11; wrapMode: TextEdit.NoWrap; background: Rectangle { color: C.Theme.editor } }
+       TextArea { Layout.fillWidth: true; Layout.fillHeight: true; readOnly: true; selectByMouse: true; text: dock.pluginOutputs[parent.plugin.id]||""; color: C.Theme.text; font.family: "Consolas"; font.pixelSize: 11; wrapMode: TextEdit.Wrap; background: Rectangle { color: C.Theme.editor } }
       }
      }
     }
@@ -157,5 +164,5 @@ Item {
    ProgressBar { Layout.fillWidth: true; implicitHeight: 3; visible: browser.loading; value: browser.loadProgress/100 }
   }
  }
- Connections { target: backend; function onSidebarRequested(index){if(dock.activePanel!==index)dock.toggle(index);} function onBrowserRequested(url){browserCreated=true;if(dock.activePanel!==1)dock.toggle(1);browserLoader.item.open(url);} function onNotificationsChanged(){if(dock.activePanel===0&&backend.unreadNotifications>0)backend.markNotificationsRead();} function onPluginResult(id,result){dock.pluginOutput=result;} }
+ Connections { target: backend; function onSidebarRequested(index){if(dock.activePanel!==index)dock.toggle(index);} function onBrowserRequested(url){browserCreated=true;if(dock.activePanel!==1)dock.toggle(1);browserLoader.item.open(url);} function onNotificationsChanged(){if(dock.activePanel===0&&backend.unreadNotifications>0)backend.markNotificationsRead();} function onPluginResult(id,result){var values=Object.assign({},dock.pluginOutputs);values[id]=result;dock.pluginOutputs=values;} }
 }

@@ -10,8 +10,25 @@ constexpr auto pathSensitivity = Qt::CaseInsensitive;
 #else
 constexpr auto pathSensitivity = Qt::CaseSensitive;
 #endif
+bool fuzzyContains(const QString &value, const QString &query) {
+    if (query.isEmpty() || query == "*" || value.contains(query, Qt::CaseInsensitive))
+        return true;
+    int cursor = 0;
+    const auto haystack = value.toCaseFolded();
+    const auto needle = query.toCaseFolded();
+    for (const auto character : needle) {
+        cursor = haystack.indexOf(character, cursor);
+        if (cursor < 0)
+            return false;
+        ++cursor;
+    }
+    return true;
+}
 }
 FileSystem::FileSystem(QObject *p) : QObject(p) {
+    searchTimer.setSingleShot(true);
+    searchTimer.setInterval(120);
+    connect(&searchTimer, &QTimer::timeout, this, &FileSystem::refresh);
     connect(&transfer, &QFutureWatcher<bool>::finished, this, [this] {
         if (transfer.result()) {
             if (transferCut) {
@@ -59,8 +76,7 @@ void FileSystem::append(QVariantList &out, const QString &root, const QString &d
             f.fileName() == ".educode" || f.isSymLink())
             continue;
         QString p = f.absoluteFilePath();
-        bool match =
-            query.isEmpty() || query == "*" || p.mid(root.size() + 1).contains(query, Qt::CaseInsensitive);
+        bool match = fuzzyContains(p.mid(root.size() + 1), query);
         if (match)
             out.append(QVariantMap{{"path", p},
                                    {"name", query.isEmpty() ? f.fileName() : p.mid(root.size() + 1)},
@@ -77,7 +93,7 @@ QVariantList FileSystem::rows() const {
 }
 void FileSystem::search(const QString &text) {
     query = text;
-    refresh();
+    searchTimer.start();
 }
 void FileSystem::toggle(const QString &p) {
     if (expanded.contains(p))
@@ -192,5 +208,27 @@ bool FileSystem::paste(const QString &parent, QString *error) {
     const bool move = cut;
     transfer.setFuture(
         QtConcurrent::run([from, to, move] { return move ? QDir().rename(from, to) : copyTree(from, to); }));
+    return true;
+}
+bool FileSystem::move(const QString &path, const QString &destinationDirectory, QString *error) {
+    const QString source = QFileInfo(path).canonicalFilePath();
+    const QString destination = QFileInfo(destinationDirectory).canonicalFilePath();
+    if (source.isEmpty() || destination.isEmpty() || source == root || !contains(source) ||
+        !contains(destination) || !QFileInfo(destination).isDir() ||
+        destination.startsWith(source + "/", pathSensitivity)) {
+        *error = QStringLiteral("Нельзя переместить объект в эту папку.");
+        return false;
+    }
+    const QString target = QDir(destination).filePath(QFileInfo(source).fileName());
+    if (QFileInfo::exists(target)) {
+        *error = QStringLiteral("В папке назначения уже есть объект с таким именем.");
+        return false;
+    }
+    if (!QDir().rename(source, target)) {
+        *error = QStringLiteral("Не удалось переместить объект. Проверьте права доступа.");
+        return false;
+    }
+    emit pathMoved(source, target);
+    refresh();
     return true;
 }

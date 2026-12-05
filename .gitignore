@@ -2,6 +2,7 @@ out/
 .vs/
 node_modules/
 .runtime/
+dist/
 *.user
 __pycache__/
 aqtinstall.log

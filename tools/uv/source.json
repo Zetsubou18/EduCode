@@ -1,0 +1,6 @@
+{
+  "project": "https://github.com/astral-sh/uv",
+  "version": "0.13.10",
+  "wheel": "uv-0.13.10-py3-none-win_amd64.whl",
+  "sha256": "d87b9cf8165f2b3cc596e856b5bf794da9cfad6d1b110ca9d87eed42a15b3684"
+}

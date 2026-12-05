@@ -21,15 +21,18 @@ hello-plugin/
 
 ```json
 {
-  "id": "org_example_hello",
+  "apiVersion": 2,
+  "id": "org.example.hello",
   "name": "Hello",
   "version": "1.0.0",
+  "vendor": "Example Team",
+  "homepage": "https://example.org/hello",
   "description": "Мой первый плагин",
   "entry": "plugin.py"
 }
 ```
 
-`id` в манифесте — имя, выбранное автором. Оно может состоять из букв, цифр, `_` и `-`, максимум 64 символа; **точка в текущей версии не поддерживается**. EduCode создаёт **свой уникальный ID установки** для каждой добавленной копии. Два скачанных плагина с одинаковым `id` в манифесте могут быть установлены одновременно; включение, удаление, настройки, команды и идентификаторы языков разделены по ID установки. Сам `id` в `plugin.json` остаётся полезным автору и отображается как `manifestId`.
+`id` — постоянный идентификатор автора в стиле обратного домена: `org.example.hello`. Разрешены буквы, цифры, `.`, `_` и `-`, максимум 128 символов. Не меняйте `id` между версиями. `apiVersion: 2` включает современный контракт настроек и обновлений. Если установить плагин с уже существующим `id`, EduCode **обновит его на месте**, сохранит настройки и состояние включения. Замена сначала проверяется во временной папке, поэтому нерабочее обновление не уничтожает установленную версию.
 
 `plugin.py`:
 
@@ -39,7 +42,9 @@ from educode.plugin import Plugin
 def register(plugin: Plugin):
     plugin.add_search('Hello: приветствие', 'hello')
     plugin.add_context_menu('Hello: приветствие', 'hello')
-    plugin.add_setting('name', 'Как вас зовут?', 'Друг')
+    plugin.add_setting('name', 'Как вас зовут?', 'Друг', description='Используется в приветствии')
+    plugin.add_setting('formal', 'Официальный тон', False, kind='boolean')
+    plugin.add_setting('color', 'Цвет', 'Синий', kind='choice', choices=['Синий', 'Зелёный'])
     plugin.add_sidebar('Hello', 'panel.html')
     plugin.add_language('.greet', 'greet', ['hello', 'friend'])
     plugin.add_translation('en', {'Как вас зовут?': 'Your name?'})
@@ -60,7 +65,7 @@ def run(command, context):
 <a href="panel.html?command=hello">Поздороваться</a>
 ```
 
-В настройках откройте «Плагины», выберите `plugin.json` (или вставьте путь к папке) и нажмите «Добавить». Затем откройте проект, нажмите Ctrl+P и найдите `Hello: приветствие`; откройте правую панель Hello. Плагин можно выключить и удалить в настройках. После правки установленного плагина установите новую копию или удалите старую и добавьте заново: EduCode копирует исходную папку при установке.
+В настройках откройте «Плагины», выберите `plugin.json` (или вставьте путь к папке) и нажмите «Установить / обновить». Затем откройте проект, нажмите Ctrl+P и найдите `Hello: приветствие`; откройте правую панель Hello. Плагин можно выключить и удалить в настройках. После правки просто установите папку снова: одинаковый `id` означает обновление, а не вторую копию. Все операции выполняются вне UI-потока — интерфейс IDE остаётся отзывчивым.
 
 ### 3. Контракт Python API — все методы
 
@@ -68,14 +73,15 @@ def run(command, context):
 
 | Метод `plugin` | Аргументы | Что получает пользователь |
 |---|---|---|
-| `add_setting(key, label, default='')` | Ключ, подпись, строковое значение по умолчанию | Поле на собственной странице настроек плагина. Значения в `context['settings']` доступны по исходному `key`. |
+| `add_setting(key, label, default='', kind='text', choices=None, description='')` | Типы: `text`, `password`, `boolean`, `choice` | Нативная настройка плагина. Для `choice` передайте `choices`. |
+| `add_action(label, command, locations=('search',))` | `locations`: `search` и/или `context` | Одна команда сразу в нужных точках интерфейса. |
 | `add_search(label, command)` | Подпись, строка команды | Пункт в глобальном поиске Ctrl+P. Выбор вызывает `run(command, context)`. |
 | `add_context_menu(label, command)` | Подпись, строка команды | Пункт меню файлов проекта. Выбор вызывает `run`. |
 | `add_sidebar(title, html)` | Заголовок, относительный путь к HTML внутри папки плагина | Кнопка и панель справа под базовыми панелями. Только локальный HTML внутри папки. |
 | `add_language(extension, language_id, keywords=None)` | Расширение с точкой или без, имя языка, список ключевых слов | Подсветка ключевых слов, чисел и комментариев `#` в файлах этого расширения. ID языка автоматически отделяется от других установок. |
 | `add_translation(locale, strings)` | Код языка, словарь `{русский текст: перевод}` | Язык в настройках и перевод известных строк интерфейса. Несколько плагинов могут предоставлять разные языки. |
 
-`context` в `run` содержит `project` (абсолютный путь к открытой папке), `activeFile` (абсолютный путь к файлу или пустую строку) и `settings` (словарь настроек **именно этой установки**). У двух копий одного плагина настройки независимы. `run` исполняется в отдельном Python-процессе при каждом действии: храните долговременные данные в настройках, файле проекта или собственном файле пользователя, а не в глобальной переменной модуля. Для действий через работающую IDE можно дополнительно использовать `import educode` и его функции из [справочника](TERMINAL_API.md), если доступен управляющий канал.
+`context` в `run` содержит `project` (абсолютный путь к открытой папке), `activeFile` (абсолютный путь к файлу или пустую строку) и `settings` (словарь настроек этого плагина). `run` исполняется в отдельном Python-процессе при каждом действии: храните долговременные данные в настройках, файле проекта или собственном файле пользователя, а не в глобальной переменной модуля. Для действий через работающую IDE можно дополнительно использовать `import educode` и его функции из [справочника](TERMINAL_API.md), если доступен управляющий канал.
 
 ### 4. HTML-панель, команды и файлы
 
@@ -101,11 +107,22 @@ def run(command, context):
 
 Проверяйте сначала в тестовом проекте. Из исходной папки EduCode можно вызвать host вручную (`PYTHONPATH=tools` должен указывать на библиотеку): `python tools/plugin-host.py /tmp/educode-plugins-test install plugins/git`, затем `... list`. На Windows вместо `/tmp/...` используйте путь к временной папке. Не редактируйте вручную каталог установленных плагинов и `state.json`. Ошибка загрузки показывается в списке плагинов.
 
+### 6. Проверка перед публикацией
+
+1. Запустите `python -m py_compile plugin.py`.
+2. Установите папку дважды и убедитесь, что вторая установка обновляет существующий плагин.
+3. Проверьте запуск без открытого проекта: `project` и `activeFile` могут быть пустыми.
+4. Выключите и снова включите плагин; настройки должны сохраниться.
+5. Упакуйте одну папку с ровно одним `plugin.json`. Не кладите в ZIP виртуальное окружение, кэш и секреты.
+6. Укажите лицензию, необходимые пакеты, сетевые адреса и файлы, которые плагин изменяет.
+
+Ошибки регистрации показываются прямо в карточке плагина. Долгая команда прерывается через 30 секунд и не блокирует интерфейс. Максимум: 5 МБ для загружаемого ZIP и 20 МБ после распаковки.
+
 ## English
 
 ### Quick start
 
-A plugin is a directory containing UTF-8 `plugin.json`, an entry Python file, and optionally local HTML. Use the complete working example above. Set the manifest `id` to letters/digits/underscore/hyphen only (up to 64 characters); `org_example_hello` is valid, while dots are currently invalid. The IDE generates a separate unique **installation ID** each time a plugin is added. Therefore two plugins with the same manifest ID can coexist, and their enable state, settings, commands, and language IDs remain separate. The manifest ID is available as `manifestId`.
+A plugin is a directory containing UTF-8 `plugin.json`, an entry Python file, and optionally local HTML. Use `apiVersion: 2` and a stable reverse-domain ID such as `org.example.hello`. Installing the same ID again performs a validated in-place update and preserves settings and enabled state.
 
 Use Settings → Plugins to select `plugin.json`, enter a folder path, or paste an HTTP(S) ZIP URL. Click Add, then test a search item with Ctrl+P. Disable or remove a plugin in the same settings page. EduCode copies files during installation; reinstall after changing the source. ZIP downloads are limited to 5 MB and 20 MB unpacked, and must contain exactly one manifest.
 
@@ -115,7 +132,8 @@ Use Settings → Plugins to select `plugin.json`, enter a folder path, or paste 
 
 | Method | Effect |
 |---|---|
-| `add_setting(key, label, default='')` | Add a text field on this plugin's Settings page. Read it from `context['settings'][key]`. |
+| `add_setting(key, label, default='', kind='text', choices=None, description='')` | Add a native `text`, `password`, `boolean`, or `choice` setting. |
+| `add_action(label, command, locations=('search',))` | Add one command to global search and/or file context menu. |
 | `add_search(label, command)` | Add an item to Ctrl+P global search. |
 | `add_context_menu(label, command)` | Add an item to the project file menu. |
 | `add_sidebar(title, html)` | Add a right-side panel using a local HTML file inside the plugin folder. |

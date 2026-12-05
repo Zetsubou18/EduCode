@@ -36,6 +36,7 @@ class SearchService : public QObject {
     QFutureWatcher<QVariantList> scanner, contentScanner;
     QVariantList contentResults;
     QMap<QString, QString> openBuffers;
+    QMap<QString, QStringList> directoryEntries;
     QString contentQuery, contentRoot;
     bool contentPending = false;
     void findContent();

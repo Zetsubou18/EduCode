@@ -12,6 +12,7 @@ add_executable(EduCode WIN32
   ${ROOT}/src/core/Log.cpp ${ROOT}/src/core/Log.h
   ${ROOT}/src/packages/PackageManager.cpp ${ROOT}/src/packages/PackageManager.h
   ${ROOT}/src/ai/AiAssistant.cpp ${ROOT}/src/ai/AiAssistant.h
+  ${ROOT}/src/ai/InlineCompletion.cpp ${ROOT}/src/ai/InlineCompletion.h
   ${ROOT}/src/main.cpp
   ${ROOT}/src/core/AppController.cpp ${ROOT}/src/core/AppController.h
   ${ROOT}/src/projects/PythonEnvironment.cpp ${ROOT}/src/projects/PythonEnvironment.h

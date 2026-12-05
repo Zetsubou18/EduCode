@@ -43,6 +43,7 @@ QVariantMap Configuration::defaults() {
             {"editor.tabSize", 4},
             {"editor.wordWrap", false},
             {"editor.minimap", false},
+            {"editor.aiInlineCompletion", true},
             {"terminal.fontSize", 13},
             {"terminal.scrollback", 5000},
             {"console.output", "ide"},
@@ -209,6 +210,7 @@ void Configuration::reload() {
     auto candidate = defaults();
     auto data = doc.object().toVariantMap();
     data.remove("network.proxy");
+    data.remove("editor.extensionIcons");
     if (data.contains("ai.userMemory")) {
         auto facts = data.value("ai.factMemory").toMap();
         const auto legacyMemory = data.value("ai.userMemory").toMap();

@@ -131,10 +131,13 @@ class CoreTests : public QObject {
         f.close();
         Documents docs;
         QVERIFY(docs.open(a));
-        docs.edit(a, "print('edited')\n");
+        QVERIFY(docs.editRange(a, 7, 1, "edited"));
+        QVERIFY(!docs.editRange(a, 999, 0, "x"));
         QVERIFY(docs.open(b));
         QVERIFY(docs.open(a));
         QCOMPARE(docs.entries[a].text, QString("print('edited')\n"));
+        QVERIFY(docs.moveTab(a, 1));
+        QCOMPARE(docs.order.last(), a);
         QVERIFY(docs.dirty(a));
         QVERIFY(docs.save(a));
         QVERIFY(!docs.dirty(a));
@@ -155,6 +158,29 @@ class CoreTests : public QObject {
         QVERIFY(fs.create(d.path(), "sub", true, &error));
         QVERIFY(fs.paste(d.filePath("sub"), &error));
         QTRY_VERIFY(QFileInfo::exists(d.filePath("sub/hello.py")));
+        QVERIFY(fs.create(d.path(), "move.py", false, &error));
+        QSignalSpy moved(&fs, &FileSystem::pathMoved);
+        QVERIFY(fs.move(d.filePath("move.py"), d.filePath("sub"), &error));
+        QCOMPARE(moved.size(), 1);
+        QVERIFY(QFileInfo::exists(d.filePath("sub/move.py")));
+    }
+    void runnerColorsErrors() {
+        const auto py = qEnvironmentVariable("EDUCODE_TEST_PYTHON");
+        if (py.isEmpty()) QSKIP("Set EDUCODE_TEST_PYTHON");
+        QTemporaryDir dir;
+        QFile file(dir.filePath("error.py"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("print('ordinary output', flush=True)\nraise ValueError('test error')\n");
+        file.close();
+        ProcessRunner runner;
+        QString output;
+        connect(&runner, &ProcessRunner::output, this, [&](const QString &text) { output += text; });
+        runner.run(py, file.fileName(), dir.path());
+        QTRY_VERIFY_WITH_TIMEOUT(!runner.running(), 10000);
+        QVERIFY(output.contains("ordinary output"));
+        QVERIFY(output.contains("\x1b[31m"));
+        QVERIFY(output.contains("ValueError: test error"));
+        QVERIFY(output.contains("\x1b[0m"));
     }
     void runnerSupportsInput() {
         QString py = qEnvironmentVariable("EDUCODE_TEST_PYTHON");

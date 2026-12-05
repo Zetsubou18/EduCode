@@ -8,10 +8,11 @@
 #include <windows.h>
 #endif
 ProcessRunner::ProcessRunner(QObject *p) : QObject(p) {
-    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.setProcessChannelMode(QProcess::SeparateChannels);
     timer.setInterval(33);
     connect(&timer, &QTimer::timeout, this, &ProcessRunner::flush);
     connect(&process, &QProcess::readyReadStandardOutput, this, &ProcessRunner::drain);
+    connect(&process, &QProcess::readyReadStandardError, this, &ProcessRunner::drain);
     connect(&process, &QProcess::stateChanged, this, [this] { emit runningChanged(); });
     connect(&process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus status) {
@@ -41,6 +42,7 @@ void ProcessRunner::run(const QString &python, const QString &file, const QStrin
     systemOutput = systemConsole;
     pending.clear();
     decoder.reset(QTextCodec::codecForName("UTF-8")->makeDecoder());
+    errorDecoder.reset(QTextCodec::codecForName("UTF-8")->makeDecoder());
     auto env = QProcessEnvironment::systemEnvironment();
 #ifdef Q_OS_LINUX
     // Window capture uses isolated XWayland surfaces, never a whole-desktop portal.
@@ -99,6 +101,11 @@ void ProcessRunner::drain() {
     QByteArray bytes = process.readAllStandardOutput();
     if (decoder && !systemOutput)
         pending += decoder->toUnicode(bytes);
+    const auto errors = process.readAllStandardError();
+    if (errorDecoder && !systemOutput && !errors.isEmpty()) {
+        const auto text = errorDecoder->toUnicode(errors);
+        if (!text.isEmpty()) pending += "\x1b[31m" + text + "\x1b[0m";
+    }
     if (pending.size() > 256 * 1024)
         flush();
 }

@@ -41,6 +41,10 @@ ApplicationWindow {
    C.ActionButton { text: backend.translate("Указать путь к Python…",backend.configuration["general.language"]); glyph: "folder"; subtle: true; ink: C.Theme.muted; enabled: !backend.busy; onClicked: pythonPicker.open() }
    Text { text: backend.busy ? "Создаём .venv и подготавливаем проект…" : backend.pythonVersions.length===0 ? "Python не найден. Укажите установленный интерпретатор." : "Виртуальное окружение будет создано автоматически."; color: C.Theme.faint; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.WordWrap }
    Text { text: createDialog.existingPath==="" ? backend.projectsDirectory : ""; color: C.Theme.faint; font.pixelSize: 10; Layout.fillWidth: true; elide: Text.ElideMiddle }
+    ProgressBar { visible: backend.busy; Layout.fillWidth: true; from: 0; to: 100; value: backend.overallProgress; indeterminate: backend.busy
+     background: Rectangle { implicitHeight: 5; radius: 3; color: C.Theme.border }
+     contentItem: Item { implicitHeight: 5; Rectangle { width: parent.width*parent.parent.visualPosition; height: 5; radius: 3; color: C.Theme.accent } }
+    }
    RowLayout {
     Layout.topMargin: 8; spacing: 10
     Item { Layout.fillWidth: true }
@@ -67,12 +71,12 @@ ApplicationWindow {
   property string operation: ""
   property string path: ""
   title: operation==="newFile" ? "Новый файл" : operation==="newFolder" ? "Новая папка" : operation==="delete" ? "Переместить в корзину?" : "Переименовать"
-  onOpened: {fileName.text=operation==="rename" ? path.split("/").pop() : "";fileName.forceActiveFocus();}
+   onOpened: {fileName.text=operation==="rename" ? path.split("/").pop() : "";if(!(operation==="newFile"&&fileType.currentIndex>=4&&fileType.currentIndex<=6))fileName.forceActiveFocus();}
   contentItem: ColumnLayout {
    spacing: 14
    Text { text: fileDialog.path; color: C.Theme.faint; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideMiddle }
    C.Select { id: fileType; visible: fileDialog.operation==="newFile"; Layout.fillWidth: true; model: ["Python (.py)","JSON (.json)","Markdown (.md)","Текст (.txt)","Окружение (.env)","Git ignore (.gitignore)","Зависимости (requirements.txt)","Любое расширение"]; currentIndex: 0 }
-   C.Input { id: fileName; visible: fileDialog.operation!=="delete"; Layout.fillWidth: true; placeholderText: backend.translate("Название",backend.configuration["general.language"]) }
+    C.Input { id: fileName; visible: fileDialog.operation!=="delete"&&!(fileDialog.operation==="newFile"&&fileType.currentIndex>=4&&fileType.currentIndex<=6); Layout.fillWidth: true; placeholderText: backend.translate("Название",backend.configuration["general.language"]) }
    RowLayout {
     Item { Layout.fillWidth: true }
     C.ActionButton { text: backend.translate("Отмена",backend.configuration["general.language"]); subtle: true; onClicked: fileDialog.close() }
@@ -105,7 +109,7 @@ ApplicationWindow {
   function onConfirmUnsaved(message){unsavedDialog.open();}
   function onUnsavedResolved(){unsavedDialog.close();}
   function onEnvironmentNeeded(path){createDialog.existingPath=path;createDialog.open();}
-  function onStateChanged(){if(backend.page==="ide"&&!backend.busy)createDialog.close();}
+  function onStateChanged(){if(backend.page==="ide")createDialog.close();}
   function onQuitApproved(){window.approved=true;}
   function onShowQuickOpen(){quickOpen.open();}
   function onExternalLinkRequested(url){linkDialog.address=url;linkDialog.open();}

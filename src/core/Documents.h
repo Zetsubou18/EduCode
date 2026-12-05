@@ -18,7 +18,9 @@ class Documents : public QObject {
     bool save(const QString &path, QString *error = nullptr);
     bool saveAll(QString *error = nullptr);
     void edit(const QString &path, const QString &text);
+    bool editRange(const QString &path, int offset, int removed, const QString &text);
     void close(const QString &path);
+    bool moveTab(const QString &path, int index);
     bool dirty(const QString &path) const;
     bool anyDirty() const;
     QVariantList tabs() const;

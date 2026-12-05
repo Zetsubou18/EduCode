@@ -5,10 +5,9 @@ from pathlib import Path
 
 def register(plugin):
     plugin.add_sidebar('Git', 'panel.html')
-    plugin.add_search('Git: статус', 'status')
-    plugin.add_search('Git: история', 'log')
-    plugin.add_context_menu('Git: статус', 'status')
-    plugin.add_setting('git.showUntracked', 'Показывать новые файлы', 'yes')
+    plugin.add_action('Git: статус', 'status', ('search', 'context'))
+    plugin.add_action('Git: история', 'log')
+    plugin.add_setting('git.showUntracked', 'Показывать новые файлы', True, kind='boolean')
 
 
 def run(command, context):

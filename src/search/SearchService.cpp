@@ -12,25 +12,42 @@
 #include <algorithm>
 #include <cmath>
 namespace {
+int fuzzyScore(const QString &value, const QString &query) {
+    const auto haystack = value.toCaseFolded();
+    const auto needle = query.toCaseFolded().trimmed();
+    if (needle.isEmpty()) return 0;
+    const int direct = haystack.indexOf(needle);
+    if (direct >= 0) return direct == 0 ? 0 : 10 + direct;
+    int cursor = 0, gap = 0, first = -1;
+    for (const auto character : needle) {
+        const int found = haystack.indexOf(character, cursor);
+        if (found < 0) return -1;
+        if (first < 0) first = found;
+        gap += found - cursor;
+        cursor = found + 1;
+    }
+    return 100 + first * 2 + gap;
+}
 QVariantList match(const QVariantList &items, const QString &query) {
     if (query.trimmed().isEmpty())
         return items.mid(0, 60);
     QVariantList out;
     QList<QPair<int, QVariant>> hits;
-    const auto words = query.toLower().split(' ', Qt::SkipEmptyParts);
+    const auto words = query.split(' ', Qt::SkipEmptyParts);
     for (const auto &item : items) {
         const auto m = item.toMap();
         const auto haystack = (m.value("title").toString() + " " + m.value("detail").toString()).toLower();
+        int score = 0;
         bool ok = true;
-        for (const auto &word : words)
-            if (!haystack.contains(word)) {
-                ok = false;
-                break;
-            }
+        for (const auto &word : words) {
+            const int wordScore = fuzzyScore(haystack, word);
+            if (wordScore < 0) { ok = false; break; }
+            score += wordScore;
+        }
         if (ok) {
             const auto title = m.value("title").toString().toLower();
             const auto needle = query.toLower();
-            int rank = title == needle ? 0 : title.startsWith(needle) ? 1 : title.contains(needle) ? 2 : 3;
+            int rank = title == needle ? 0 : title.startsWith(needle) ? 1 : title.contains(needle) ? 2 : 3 + score;
             hits.append({rank, item});
         }
     }
@@ -73,7 +90,12 @@ SearchService::SearchService(QObject *parent) : QObject(parent) {
         }
     });
     connect(&refreshTimer, &QTimer::timeout, this, &SearchService::refresh);
-    connect(&watcher, &QFileSystemWatcher::directoryChanged, this, [this] { refreshTimer.start(); });
+    connect(&watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &path) {
+        const auto entries = QDir(path).entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name);
+        if (directoryEntries.value(path) == entries) return;
+        directoryEntries[path] = entries;
+        refreshTimer.start();
+    });
     connect(&scanner, &QFutureWatcher<QVariantList>::finished, this, [this] {
         if (scannedRoot != root) {
             rescan = false;
@@ -96,6 +118,9 @@ SearchService::SearchService(QObject *parent) : QObject(parent) {
             dirs << QFileInfo(path).absolutePath();
         }
         dirs.removeDuplicates();
+        directoryEntries.clear();
+        for (const auto &directory : dirs)
+            directoryEntries[directory] = QDir(directory).entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name);
         if (!watcher.directories().isEmpty())
             watcher.removePaths(watcher.directories());
         watcher.addPaths(dirs);
@@ -291,29 +316,28 @@ void SearchService::findContent() {
                         break;
                     text = QString::fromUtf8(data);
                 }
-                int offset = 0, hit = 0;
-                while ((offset = text.indexOf(needle, offset, Qt::CaseInsensitive)) >= 0 && hit < 3 &&
-                       count < 60) {
-                    int line = 1;
-                    for (int i = 0; i < offset; ++i)
-                        if (text[i] == '\n')
-                            ++line;
-                    const int start = offset > 0 ? text.lastIndexOf('\n', offset - 1) + 1 : 0;
-                    int end = text.indexOf('\n', offset);
-                    if (end < 0)
-                        end = text.size();
+                int start = 0, line = 1, hit = 0;
+                while (start <= text.size() && hit < 3 && count < 60) {
+                    int end = text.indexOf('\n', start);
+                    if (end < 0) end = text.size();
+                    const QString lineText = text.mid(start, end - start);
+                    const int column = lineText.indexOf(needle, 0, Qt::CaseInsensitive);
+                    if (column >= 0) {
                     auto result =
                         QVariantMap{{"title", QFileInfo(path).fileName() + ":" + QString::number(line)},
-                                    {"detail", text.mid(start, end - start).trimmed().left(180)},
+                                    {"detail", lineText.trimmed().left(180)},
                                     {"path", path},
                                     {"line", line},
-                                    {"column", offset - start + 1},
+                                    {"column", column + 1},
                                     {"provider", provider == 0 ? "project" : "libraries"},
                                     {"group", provider == 0 ? "Код проекта" : "Код библиотек"}};
                     out << result;
                     ++hit;
                     ++count;
-                    offset += needle.size();
+                    }
+                    if (end >= text.size()) break;
+                    start = end + 1;
+                    ++line;
                 }
                 if (count >= 60)
                     break;

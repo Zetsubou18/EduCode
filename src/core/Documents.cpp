@@ -83,6 +83,16 @@ void Documents::edit(const QString &p, const QString &text) {
     if (was != dirty(p))
         emit changed();
 }
+bool Documents::editRange(const QString &p, int offset, int removed, const QString &text) {
+    if (!entries.contains(p) || offset < 0 || removed < 0 || offset > entries[p].text.size() ||
+        removed > entries[p].text.size() - offset)
+        return false;
+    const bool was = dirty(p);
+    entries[p].text.replace(offset, removed, text);
+    if (was != dirty(p))
+        emit changed();
+    return true;
+}
 void Documents::close(const QString &p) {
     int i = order.indexOf(p);
     entries.remove(p);
@@ -90,6 +100,17 @@ void Documents::close(const QString &p) {
     if (active == p)
         active = order.isEmpty() ? QString() : order[qBound(0, i, order.size() - 1)];
     emit changed();
+}
+bool Documents::moveTab(const QString &path, int index) {
+    const int from = order.indexOf(path);
+    if (from < 0 || order.size() < 2)
+        return false;
+    index = qBound(0, index, order.size() - 1);
+    if (from == index)
+        return false;
+    order.move(from, index);
+    emit changed();
+    return true;
 }
 bool Documents::dirty(const QString &p) const {
     return entries.contains(p) && entries[p].text != entries[p].saved;

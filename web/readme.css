@@ -1,0 +1,13 @@
+.readme { color:#d5d8dc; font:14px/1.65 "Segoe UI",Arial,sans-serif; overflow-wrap:anywhere; }
+.readme > :first-child { margin-top:0; }
+.readme h1,.readme h2,.readme h3,.readme h4 { color:#eceef2; line-height:1.3; margin:1.5em 0 .65em; font-weight:600; }
+.readme h1 {font-size:2em}.readme h2{font-size:1.5em;border-bottom:1px solid #383c43;padding-bottom:.35em}.readme h3{font-size:1.2em}
+.readme p,.readme ul,.readme ol,.readme pre,.readme table,.readme blockquote{margin:0 0 1em}
+.readme li>p {margin:.25em 0}.readme ul,.readme ol{padding-left:2em}.readme li+li{margin-top:.25em}
+.readme a{color:#b79bea;text-decoration:none}.readme a:hover{color:#79b8ff;text-decoration:underline}
+.readme pre,.readme code{font-family:"Cascadia Code",Consolas,monospace;font-size:.92em;background:#292d33;border-radius:5px}
+.readme code{padding:.15em .35em}.readme pre{padding:14px 16px;overflow:auto;overflow-wrap:normal;line-height:1.5}.readme pre code{padding:0;background:none;white-space:pre}
+.readme blockquote{border-left:3px solid #63708a;padding:2px 16px;color:#adb6c5}.readme blockquote p:last-child{margin-bottom:0}
+.readme table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse}.readme th,.readme td{padding:8px 13px;border:1px solid #41454c}.readme th{background:#2c3036;text-align:left}.readme tr:nth-child(2n){background:#24272c}
+.readme img{max-width:100%;height:auto;vertical-align:middle}.readme hr{border:0;border-top:1px solid #41454c;margin:24px 0}.readme details{margin:1em 0}.readme summary{cursor:pointer}
+::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:#41454c;border-radius:5px}::-webkit-scrollbar-corner{background:transparent}

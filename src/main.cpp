@@ -12,6 +12,8 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QGuiApplication>
+#include <QKeyEvent>
+#include <QKeySequence>
 #include <QIcon>
 #include <QInputMethodEvent>
 #include <QMouseEvent>
@@ -19,8 +21,25 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QQuickItem>
 #include <QTextStream>
 #include <QtWebEngine/QtWebEngine>
+
+#if defined(Q_OS_LINUX)
+static void removeLegacyLinuxShortcut() {
+    if (!QCoreApplication::applicationFilePath().startsWith(QStringLiteral("/opt/educode/"))) return;
+    const auto path = QDir(QStandardPaths::writableLocation(QStandardPaths::ApplicationsLocation))
+                          .filePath(QStringLiteral("EduCode.desktop"));
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return;
+    const auto contents = file.readAll();
+    file.close();
+    if (contents.contains("Name=EduCode") && contents.contains("/EduCode/out/build/")) {
+        if (QFile::remove(path)) Log::write("MIGRATION", "Removed obsolete Linux desktop shortcut");
+    }
+}
+#endif
+
 int main(int argc, char **argv) {
     QStringList paths;
     bool options = true, stdinDocument = false, showLogs = false, showConfig = false;
@@ -88,6 +107,9 @@ int main(int argc, char **argv) {
     app.setApplicationVersion(EDUCODE_VERSION);
     qputenv("EDUCODE_VERSION", app.applicationVersion().toUtf8());
     Log::initialize();
+#if defined(Q_OS_LINUX)
+    removeLegacyLinuxShortcut();
+#endif
     const QString base = QCoreApplication::applicationDirPath();
     app.setWindowIcon(QIcon(base + "/assets/app_logo.png"));
     QQuickStyle::setStyle("Default");
@@ -128,7 +150,29 @@ int main(int argc, char **argv) {
                     event.setCommitString(command.mid(13));
                     QCoreApplication::sendEvent(QGuiApplication::focusObject(), &event);
                 }
-                if (parts.value(0) == "test-ui-click" && parts.size() == 4) {
+                if (command.startsWith("test-ui-key ")) {
+                    const auto sequence = QKeySequence(command.mid(12));
+                    if (!sequence.isEmpty()) {
+                        const int combined = sequence[0];
+                        const auto modifiers = Qt::KeyboardModifiers(combined & Qt::KeyboardModifierMask);
+                        const int key = combined & ~Qt::KeyboardModifierMask;
+                        QKeyEvent press(QEvent::KeyPress, key, modifiers), release(QEvent::KeyRelease, key, modifiers);
+                        QCoreApplication::sendEvent(testWindow, &press);
+                        QCoreApplication::sendEvent(testWindow, &release);
+                    }
+                }
+                if ((parts.value(0) == "test-ui-console-click" || parts.value(0) == "test-ui-console-move") && parts.size() == 3) {
+                    auto console = testWindow->findChild<QQuickItem *>("pythonConsole");
+                    if (console) {
+                        console->forceActiveFocus();
+                        const auto point = console->mapToScene(QPointF(parts[1].toDouble(), parts[2].toDouble()));
+                        mouse(QEvent::MouseMove, point, Qt::NoButton, Qt::NoButton);
+                        if (parts.value(0) == "test-ui-console-click") {
+                            mouse(QEvent::MouseButtonPress, point, Qt::LeftButton, Qt::LeftButton);
+                            mouse(QEvent::MouseButtonRelease, point, Qt::LeftButton, Qt::NoButton);
+                        }
+                    }
+                } else if (parts.value(0) == "test-ui-click" && parts.size() == 4) {
                     QPointF point(parts[1].toDouble(), parts[2].toDouble());
                     auto button = parts[3] == "right" ? Qt::RightButton : Qt::LeftButton;
                     mouse(QEvent::MouseMove, point, Qt::NoButton, Qt::NoButton);

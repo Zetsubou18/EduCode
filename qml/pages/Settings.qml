@@ -10,7 +10,7 @@ Rectangle {
  property var cfg: backend.configuration
  property var sections: [
   {id:"general",name:backend.translate("Основное",cfg["general.language"]),keywords:"проект сохранение папка"},
-  {id:"editor",name:backend.translate("Редактор",cfg["general.language"]),keywords:"шрифт отступ размер миникарта перенос строк"},
+  {id:"editor",name:backend.translate("Редактор",cfg["general.language"]),keywords:"шрифт отступ размер миникарта перенос строк inline completion автодополнение ии"},
   {id:"terminal",name:backend.translate("Терминал",cfg["general.language"]),keywords:"шрифт история размер вывод система запуск"},
   {id:"browser",name:backend.translate("Браузер",cfg["general.language"]),keywords:"google сайт начальная страница"},
   {id:"python",name:"Python",keywords:"интерпретатор окружение пути"},
@@ -61,7 +61,6 @@ Rectangle {
       Text { text: backend.translate("Язык интерфейса / Interface language",backend.configuration["general.language"]); color: C.Theme.muted; font.pixelSize: 13 }
       C.Select { Layout.preferredWidth: 250; model: ["Русский", "English"].concat(backend.plugins.reduce(function(a,p){return a.concat(Object.keys(p.translations||{}));},[])); currentIndex: Math.max(0,["ru","en"].concat(backend.plugins.reduce(function(a,p){return a.concat(Object.keys(p.translations||{}));},[])).indexOf(cfg["general.language"])); onActivated: backend.setSetting("general.language",["ru","en"].concat(backend.plugins.reduce(function(a,p){return a.concat(Object.keys(p.translations||{}));},[]))[index]) }
       C.Input { Layout.fillWidth: true; text: cfg["general.displayName"]; placeholderText: backend.translate("Ваше имя",backend.configuration["general.language"]); maximumLength: 80; onEditingFinished: backend.setSetting("general.displayName",text.trim()) }
-      C.Toggle { text: backend.translate("Сохранять файлы перед запуском",backend.configuration["general.language"]); checked: cfg["general.saveBeforeRun"]; onClicked: backend.setSetting("general.saveBeforeRun",checked) }
       C.Toggle { text: backend.translate("Присылать уведомления об обновлениях",backend.configuration["general.language"]); checked: cfg["updates.enabled"]; onClicked: backend.setSetting("updates.enabled",checked) }
       Text { text: backend.translate("Папка для новых проектов",backend.configuration["general.language"]); color: C.Theme.muted; font.pixelSize: 13 }
       C.Input { Layout.fillWidth: true; text: cfg["general.projectsDirectory"]; onEditingFinished: {if(text.trim()!=="")backend.setSetting("general.projectsDirectory",text.trim());} }
@@ -76,6 +75,15 @@ Rectangle {
       visible: settingsPage.selected==="editor"; spacing: 14
       C.Toggle { text: backend.translate("Показывать миникарту кода",backend.configuration["general.language"]); checked: cfg["editor.minimap"]; onClicked: backend.setSetting("editor.minimap",checked) }
       C.Toggle { text: backend.translate("Переносить длинные строки",backend.configuration["general.language"]); checked: cfg["editor.wordWrap"]; onClicked: backend.setSetting("editor.wordWrap",checked) }
+      Rectangle { Layout.fillWidth: true; implicitHeight: inlineSettings.implicitHeight+24; radius: 8; color: C.Theme.surface; border.color: C.Theme.border
+       ColumnLayout { id: inlineSettings; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 } spacing: 8
+        C.Toggle { text: backend.translate("Включать AI Inline Completion",backend.configuration["general.language"]); checked: cfg["editor.aiInlineCompletion"]; onClicked: backend.setSetting("editor.aiInlineCompletion",checked) }
+        Text { Layout.fillWidth: true; text: backend.translate("Локально предсказывает продолжение Python-кода серым текстом. Tab принимает подсказку. Код не отправляется в интернет.",backend.configuration["general.language"]); color: C.Theme.faint; font.pixelSize: 12; wrapMode: Text.Wrap }
+        Text { text: backend.inlineCompletion.status; color: C.Theme.muted; font.pixelSize: 12 }
+        ProgressBar { Layout.fillWidth: true; visible: backend.inlineCompletion.downloading; from: 0; to: 100; value: backend.inlineCompletion.progress }
+        C.ActionButton { text: backend.inlineCompletion.installed ? backend.translate("Удалить модель",backend.configuration["general.language"]) : backend.translate("Установить модель (≈ 531 МБ)",backend.configuration["general.language"]); enabled: !backend.inlineCompletion.downloading; onClicked: { if(backend.inlineCompletion.installed){backend.setSetting("editor.aiInlineCompletion",false);backend.inlineCompletion.remove();}else backend.inlineCompletion.install(); } }
+       }
+      }
      }
      ColumnLayout {
       visible: settingsPage.selected==="editor"; spacing: 14
@@ -107,6 +115,10 @@ Rectangle {
       visible: settingsPage.selected==="python"; spacing: 14; Layout.fillWidth: true
       Text { text: backend.translate("Интерпретатор текущего проекта",backend.configuration["general.language"]); color: C.Theme.muted; font.pixelSize: 13 }
       Text { text: backend.projectPath!=="" ? backend.pythonPath : "Откройте проект, чтобы увидеть его окружение."; color: C.Theme.faint; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap }
+      RowLayout { visible: backend.projectPath!==""; Layout.fillWidth: true
+       C.Input { id: projectPythonInput; Layout.fillWidth: true; text: backend.pythonPath; selectByMouse: true; placeholderText: "Путь к python.exe" }
+       C.ActionButton { text: "Применить"; enabled: projectPythonInput.text!==backend.pythonPath; onClicked: backend.setProjectPython(projectPythonInput.text) }
+      }
       Text { text: backend.translate("Обнаруженные версии Python",backend.configuration["general.language"]); color: C.Theme.muted; font.pixelSize: 13 }
       Repeater { model: backend.pythonVersions; Text { text: modelData.label+" · "+modelData.path; color: C.Theme.faint; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap } }
       Text { text: backend.translate("Дополнительные пути для анализа кода (по одному в строке)",backend.configuration["general.language"]); color: C.Theme.muted; font.pixelSize: 13 }
@@ -179,25 +191,36 @@ Rectangle {
      }
      ColumnLayout {
       visible: settingsPage.selected==="plugins"; spacing: 14; Layout.fillWidth: true
-      Text { text: backend.translate("Установить плагин из папки или ZIP-ссылки",backend.configuration["general.language"]); color: C.Theme.text; font.pixelSize: 13 }
       RowLayout { Layout.fillWidth: true
-       C.Input { id: pluginSource; Layout.fillWidth: true; placeholderText: backend.translate("Путь к папке или https://…/plugin.zip",backend.configuration["general.language"]) }
-       C.ActionButton { text: backend.translate("Выбрать",backend.configuration["general.language"]); onClicked: pluginPicker.open() }
-       C.ActionButton { text: backend.translate("Добавить",backend.configuration["general.language"]); onClicked: backend.installPlugin(pluginSource.text.trim()) }
+       Text { text: backend.translate("Плагины Python",backend.configuration["general.language"]); color: C.Theme.text; font.pixelSize: 16; font.weight: Font.DemiBold; Layout.fillWidth: true }
+       BusyIndicator { visible: backend.pluginsBusy; running: visible; implicitWidth: 22; implicitHeight: 22 }
+       Text { visible: backend.pluginsBusy; text: backend.translate("Применяю изменения…",backend.configuration["general.language"]); color: C.Theme.faint; font.pixelSize: 11 }
+      }
+      Text { text: backend.translate("Установка и обновление из папки или ZIP-ссылки. Повторная установка того же ID безопасно обновляет плагин и сохраняет настройки.",backend.configuration["general.language"]); color: C.Theme.muted; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.Wrap }
+      RowLayout { Layout.fillWidth: true
+       C.Input { id: pluginSource; Layout.fillWidth: true; enabled: !backend.pluginsBusy; placeholderText: backend.translate("Путь к папке, plugin.json или https://…/plugin.zip",backend.configuration["general.language"]) }
+       C.ActionButton { text: backend.translate("Выбрать",backend.configuration["general.language"]); enabled: !backend.pluginsBusy; onClicked: pluginPicker.open() }
+       C.ActionButton { text: backend.translate("Установить / обновить",backend.configuration["general.language"]); enabled: !backend.pluginsBusy&&pluginSource.text.trim()!==""; onClicked: backend.installPlugin(pluginSource.text.trim()) }
       }
       Native.FileDialog { id: pluginPicker; title: backend.translate("Выбрать plugin.json",backend.configuration["general.language"]); nameFilters: ["Plugin manifest (plugin.json)"]; onAccepted: pluginSource.text=decodeURIComponent(fileUrl.toString().replace(Qt.platform.os==="windows" ? "file:///" : "file://","")) }
       Repeater { model: backend.plugins
        ColumnLayout { Layout.fillWidth: true; spacing: 5
         RowLayout { Layout.fillWidth: true
-         Text { text: modelData.name+" · "+(modelData.version||"")+" · "+modelData.id.slice(0,8); color: C.Theme.text; Layout.fillWidth: true }
-         C.Toggle { text: backend.translate("Включён",backend.configuration["general.language"]); checked: modelData.enabled; onClicked: backend.togglePlugin(modelData.id,checked) }
-         C.ActionButton { text: backend.translate("Удалить",backend.configuration["general.language"]); onClicked: backend.removePlugin(modelData.id) }
+         Text { text: modelData.name+" · "+(modelData.version||"")+(modelData.vendor ? " · "+modelData.vendor : ""); color: C.Theme.text; Layout.fillWidth: true }
+         C.Toggle { text: backend.translate("Включён",backend.configuration["general.language"]); enabled: !backend.pluginsBusy&&!modelData.error; checked: modelData.enabled; onClicked: backend.togglePlugin(modelData.id,checked) }
+         C.ActionButton { text: backend.translate("Удалить",backend.configuration["general.language"]); enabled: !backend.pluginsBusy; onClicked: backend.removePlugin(modelData.id) }
         }
+        Text { visible: !!modelData.description; text: modelData.description||""; color: C.Theme.muted; font.pixelSize: 11; Layout.fillWidth: true; wrapMode: Text.Wrap }
         Text { visible: !!modelData.error; text: modelData.error||""; color: C.Theme.error; Layout.fillWidth: true; wrapMode: Text.Wrap }
         Repeater { model: modelData.settings||[]
-         RowLayout { Layout.fillWidth: true
-          Text { text: modelData.label; color: C.Theme.muted; Layout.fillWidth: true }
-          C.Input { Layout.preferredWidth: 220; text: backend.configuration.extensions[modelData.key]||modelData.default||""; onEditingFinished: {var values=backend.configuration.extensions;values[modelData.key]=text;backend.setSetting("extensions",values);} }
+         ColumnLayout { Layout.fillWidth: true; spacing: 3
+          RowLayout { Layout.fillWidth: true
+           Text { text: modelData.label; color: C.Theme.muted; Layout.fillWidth: true }
+           C.Input { visible: !modelData.kind||modelData.kind==="text"||modelData.kind==="password"; echoMode: modelData.kind==="password"?TextInput.Password:TextInput.Normal; Layout.preferredWidth: 220; text: backend.configuration.extensions[modelData.key]!==undefined?backend.configuration.extensions[modelData.key]:modelData.default||""; onEditingFinished: {var values=backend.configuration.extensions;values[modelData.key]=text;backend.setSetting("extensions",values);} }
+           C.Toggle { visible: modelData.kind==="boolean"; checked: backend.configuration.extensions[modelData.key]!==undefined?backend.configuration.extensions[modelData.key]:!!modelData.default; onClicked: {var values=backend.configuration.extensions;values[modelData.key]=checked;backend.setSetting("extensions",values);} }
+           C.Select { visible: modelData.kind==="choice"; Layout.preferredWidth: 220; model: modelData.choices||[]; currentIndex: Math.max(0,model.indexOf(String(backend.configuration.extensions[modelData.key]!==undefined?backend.configuration.extensions[modelData.key]:modelData.default))); onActivated: {var values=backend.configuration.extensions;values[modelData.key]=model[index];backend.setSetting("extensions",values);} }
+          }
+          Text { visible: !!modelData.description; text: modelData.description||""; color: C.Theme.faint; font.pixelSize: 10; Layout.fillWidth: true; wrapMode: Text.Wrap }
          }
         }
        }
@@ -209,7 +232,9 @@ Rectangle {
        Repeater { model: modelData.settings
         RowLayout { Layout.fillWidth: true
          Text { text: modelData.label; color: C.Theme.muted; Layout.fillWidth: true }
-         C.Input { Layout.preferredWidth: 230; text: backend.configuration.extensions[modelData.key]||modelData.default||""; onEditingFinished: {var values=backend.configuration.extensions;values[modelData.key]=text;backend.setSetting("extensions",values);} }
+         C.Input { visible: !modelData.kind||modelData.kind==="text"||modelData.kind==="password"; echoMode: modelData.kind==="password"?TextInput.Password:TextInput.Normal; Layout.preferredWidth: 230; text: backend.configuration.extensions[modelData.key]!==undefined?backend.configuration.extensions[modelData.key]:modelData.default||""; onEditingFinished: {var values=backend.configuration.extensions;values[modelData.key]=text;backend.setSetting("extensions",values);} }
+         C.Toggle { visible: modelData.kind==="boolean"; checked: backend.configuration.extensions[modelData.key]!==undefined?backend.configuration.extensions[modelData.key]:!!modelData.default; onClicked: {var values=backend.configuration.extensions;values[modelData.key]=checked;backend.setSetting("extensions",values);} }
+         C.Select { visible: modelData.kind==="choice"; Layout.preferredWidth: 230; model: modelData.choices||[]; currentIndex: Math.max(0,model.indexOf(String(backend.configuration.extensions[modelData.key]!==undefined?backend.configuration.extensions[modelData.key]:modelData.default))); onActivated: {var values=backend.configuration.extensions;values[modelData.key]=model[index];backend.setSetting("extensions",values);} }
         }
        }
       }

@@ -11,10 +11,7 @@ ColumnLayout {
     property bool detached: false
     property int previewTab: 0
     readonly property int rosterHeight: Math.min(240, Math.max(156, session.students.length * 54))
-    readonly property int panelHeight: session.role === "teacher" ? 112 + rosterHeight
-                                      : session.role === "student" ? 390
-                                      : session.role === "connecting" ? 80
-                                      : session.status === "" ? 96 : session.canReconnect ? 154 : 116
+    readonly property int panelHeight: Math.max(80, Math.ceil(implicitHeight))
     spacing: 6
 
     Text { text: "TEACHER MODE"; color: C.Theme.muted; font.pixelSize: 10; font.letterSpacing: 1.4 }
@@ -94,7 +91,7 @@ ColumnLayout {
         visible: session.role === "student"
         Layout.fillWidth: true
         spacing: 4
-        C.ActionButton { Layout.fillWidth: true; text: "Вынести отдельным окном"; glyph: "open"; onClicked: { panel.detached = true; demo.show(); demo.raise(); } }
+        C.ActionButton { Layout.fillWidth: true; text: panel.detached ? "Вернуть в IDE" : "Вынести отдельным окном"; glyph: panel.detached ? "back" : "open"; onClicked: { if (panel.detached) demo.close(); else { panel.detached = true; demo.show(); demo.raise(); } } }
         C.ActionButton { Layout.fillWidth: true; text: "Скопировать код"; glyph: "copy"; enabled: session.remotePath !== ""; onClicked: backend.copyText(session.remoteText) }
         C.ActionButton { Layout.fillWidth: true; text: "Отключиться"; glyph: "close"; onClicked: session.stop() }
     }
@@ -144,7 +141,6 @@ ColumnLayout {
         id: studentWindow
         objectName: "teacherStudentCode"
         property bool demoViewer: true
-        property bool syncing: false
         width: 950; height: 650; minimumWidth: 480; minimumHeight: 300
         title: "Teacher Mode — код ученика"
         color: C.Theme.background
@@ -153,25 +149,14 @@ ColumnLayout {
             anchors.margins: 12
             Text { Layout.fillWidth: true; text: session.remotePath || "Ученик пока не открыл файл"; color: C.Theme.text; elide: Text.ElideMiddle }
             Text { Layout.fillWidth: true; text: session.status; color: C.Theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap }
-            ScrollView {
-                Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-                TextArea {
-                    id: studentCode; color: C.Theme.text; selectionColor: C.Theme.accentSurface
-                    font.family: Qt.platform.os === "windows" ? "Consolas" : "DejaVu Sans Mono"
-                    font.pixelSize: 14; wrapMode: TextEdit.NoWrap; selectByMouse: true
-                    readOnly: session.remotePath === "" || session.role !== "teacher"
-                    background: Rectangle { color: C.Theme.editor }
-                    onTextChanged: if (!studentWindow.syncing && studentWindow.visible && !readOnly) editDelay.restart()
-                }
-            }
+            C.EmbeddedView { Layout.fillWidth: true; Layout.fillHeight: true; resource: "teacher-code.html" }
         }
-        Timer { id: editDelay; interval: 140; onTriggered: session.editRemote(studentCode.text) }
     }
     Connections {
         target: session
         function onUiCommand(name) {
             if (!panel.visible) return
-            if (name === "detach") { panel.detached = true; demo.show() }
+            if (name === "detach") { if (panel.detached) demo.close(); else { panel.detached = true; demo.show() } }
             if (name === "return") demo.close()
             if (name === "copy") backend.copyText(session.remoteText)
             if (name === "watchWindow") { studentWindow.show(); studentWindow.raise() }
@@ -182,11 +167,6 @@ ColumnLayout {
         }
         function onRemoteChanged() {
             if (session.role === "teacher") {
-                editDelay.stop(); studentWindow.syncing = true
-                var cursor = studentCode.cursorPosition
-                studentCode.text = session.remoteText
-                studentCode.cursorPosition = Math.min(cursor, studentCode.length)
-                studentWindow.syncing = false
                 if (session.selected === "") studentWindow.close()
             }
         }

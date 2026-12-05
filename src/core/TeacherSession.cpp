@@ -371,6 +371,7 @@ void TeacherSession::receive(QTcpSocket *s, const QJsonObject &m) {
     if (role == "teacher" && type == "editRejected") {
         status = QStringLiteral("Ученик успел изменить код. Получена новая версия — повторите правку.");
         emit changed();
+        emit remoteEditRejected();
         return;
     }
     if (s == upstream && type == "end") {

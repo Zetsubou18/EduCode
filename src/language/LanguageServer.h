@@ -24,7 +24,7 @@ class LanguageServer : public QObject {
   private:
     QProcess process;
     QByteArray buffer;
-    QString root, python;
+    QString root, analysisRoot, python;
     QStringList extraPaths;
     void read();
     void handle(const QJsonObject &obj);

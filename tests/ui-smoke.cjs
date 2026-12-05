@@ -23,6 +23,7 @@ const textBuffer='Array.from({length:term.buffer.active.length},(_,i)=>term.buff
 async function main(){
  const editor=await connect('editor.html');
  await editor.wait('typeof editor!=="undefined"&&editor&&typeof host!=="undefined"&&host&&serverReady&&!!editor.getModel()&&innerWidth>100');
+ await editor.eval('host.openFile('+JSON.stringify(file)+');true');await editor.wait('activePath.endsWith("main.py")');
  assert((await editor.eval('editor.getModel().getValue()')).includes('greet'));
  await editor.eval('editor.getModel().setValue("alpha\\nbeta");editor.setPosition({lineNumber:1,column:1});editor.focus();true');
  await editor.eval('document.querySelector(".inputarea").dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",code:"Tab",keyCode:9,which:9,bubbles:true}));true');
@@ -43,6 +44,8 @@ async function main(){
  for(const expected of ['py-decorator','py-function-declaration','py-self','py-builtin','py-named-argument','py-special-name','py-binary-string','py-docstring','py-doc-tag'])assert(paletteClasses.includes(expected),expected+' decoration is missing');
  assert(await editor.eval('pyCharmWidgetStyles.textContent.includes(".py-function-declaration{color:#56a8f5")&&pyCharmWidgetStyles.textContent.includes(".py-builtin{color:#8888c6")&&pyCharmWidgetStyles.textContent.includes(".py-self{color:#94558d")'));
  await editor.eval('editor.getModel().setValue('+JSON.stringify(source)+');updateFStringDecorations();flushChange();true');
+ assert(await editor.eval('editor.getModel().getAllDecorations().some(d=>d.options.inlineClassName==="fstring-expression")'));
+ assert.equal(await editor.eval('displayType("(variable) count: Literal[130]")'),'(variable) count: int');
  console.log('PASS PyCharm syntax palette decorations');
  assert.equal(await editor.eval('editor.getModel().getAllDecorations().some(d=>d.options.inlineClassName==="py-named-argument"&&d.range.startLineNumber===6)'),false);console.log('PASS assignment variables keep the normal identifier color');
  const completion=await editor.eval('request("textDocument/completion",{textDocument:{uri:uri(activePath)},position:{line:7,character:10}})');
@@ -60,11 +63,11 @@ async function main(){
  await editor.wait('host.problems.some(p=>p.message.includes("undefined_symbol"))');assert((await editor.eval('monaco.editor.getModelMarkers({owner:"pyright"}).length'))>0);console.log('PASS diagnostics and Problems');
  await editor.eval('host.openFile('+JSON.stringify(path.join(project,'second.py'))+');true');await editor.wait('activePath.endsWith("second.py")');
  await editor.eval('host.openFile('+JSON.stringify(originalPath)+');true');await editor.wait('activePath.endsWith("main.py")');assert.equal(await editor.eval('editor.getModel().getValue()'),modified);console.log('PASS modified text across tabs');
- await editor.eval('host.home();true');await sleep(200);assert.equal(await editor.eval('host.page'),'ide');await editor.eval('host.resolveUnsaved("cancel");true');console.log('PASS unsaved Home protection');
- await editor.eval('editor.getModel().setValue('+JSON.stringify(source)+');host.saveAll();true');await sleep(250);assert.equal(fs.readFileSync(file,'utf8'),source);console.log('PASS atomic save');
+ await sleep(700);assert.equal(fs.readFileSync(file,'utf8'),modified);console.log('PASS idle autosave without a blocking dialog');
+ await editor.eval('editor.getModel().setValue('+JSON.stringify(source)+');true');await sleep(700);assert.equal(fs.readFileSync(file,'utf8'),source);console.log('PASS atomic autosave');
  await editor.eval('host.settings();true');await sleep(150);assert.equal(await editor.eval('host.page'),'settings');await editor.eval('host.back();true');await sleep(150);assert.equal(await editor.eval('host.page'),'ide');console.log('PASS Settings/back');
  const consolePage=await connect('terminal.html?console');await consolePage.wait('typeof host!=="undefined"&&host&&term.cols>10');
- await editor.eval('host.run();true');await consolePage.wait('host.running');await consolePage.wait(textBuffer+'.includes("Имя:")');
+ await editor.eval('host.setSetting("console.output","ide");host.setRunTarget("");host.run();true');await consolePage.wait('host.running');await consolePage.wait(textBuffer+'.includes("Имя:")');
  await consolePage.eval('term.focus();true');await consolePage.command('Input.insertText',{text:'Тест'});await consolePage.eval('term.textarea.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",keyCode:13,which:13,bubbles:true}));true');
  await consolePage.wait('!host.running');assert((await consolePage.eval(textBuffer)).includes('Привет, Тест!'));console.log('PASS real console keyboard input and Unicode');
  await editor.eval('host.command("terminal");true');const terminal=await connect('terminal.html');await terminal.wait('typeof host!=="undefined"&&host&&term.cols>10');await terminal.wait('('+textBuffer+'.includes(">")||'+textBuffer+'.includes("$"))');
